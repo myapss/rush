@@ -196,6 +196,8 @@ class AgentSettings(Base):
     comment_drafts_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     # Max comments a person can approve-and-post per local day for this campaign
     daily_comment_post_limit: Mapped[int] = mapped_column(Integer, default=5, server_default="5")
+    # API title lookups for videos seen only in the app (each costs ~101 quota units)
+    daily_app_lookup_limit: Mapped[int] = mapped_column(Integer, default=10, server_default="10")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
     campaign: Mapped[Campaign] = relationship(back_populates="settings")
@@ -250,6 +252,8 @@ class DiscoveredVideo(Base):
     search_query: Mapped[str | None] = mapped_column(String(500))
     # Position in the YouTube app's own search results for search_query (1 = top), if seen there
     app_search_rank: Mapped[int | None] = mapped_column(Integer)
+    # "api" (YouTube Data API search) or "app" (seen in the app's results, then identified by title)
+    discovered_via: Mapped[str] = mapped_column(String(10), default="api", server_default="api")
     relevance_score: Mapped[float | None] = mapped_column(Float)  # 0-100, from Claude triage
     triage_reason: Mapped[str | None] = mapped_column(Text)
     status: Mapped[VideoStatus] = mapped_column(_enum(VideoStatus, "video_status"), default=VideoStatus.DISCOVERED)

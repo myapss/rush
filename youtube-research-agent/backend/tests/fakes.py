@@ -68,6 +68,9 @@ class FakeYouTube:
             raise YouTubeQuotaExceeded("quota")
         self.units_used += SEARCH_COST
         self.searches.append((query, order))
+        exact = [v.video_id for v in self.videos.values() if v.title == query]
+        if exact:  # searching an exact title finds that video
+            return exact[:max_results]
         ids = []
         for n in range(min(self.per_query, max_results)):
             slug = hashlib.md5(query.encode()).hexdigest()[:6]

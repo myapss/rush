@@ -8,12 +8,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.agent import activity
-from app.agent.schedule import can_discover, daily_usage
+from app.agent.schedule import can_discover, daily_usage, local_day_bounds
 from app.models import (
+    ActivityLog,
     AgentState,
     Campaign,
     CampaignStatus,
@@ -335,6 +336,10 @@ class ResearchAgent:
             app_search = (
                 settings.device_search_enabled and self.device is not None and self._device_ready(db)
             )
+            lookups_left = settings.daily_app_lookup_limit - self._app_lookups_today(db, campaign_id, settings)
+
+            def can_spend(units: int) -> bool:
+                return (self.youtube.units_used - units_at_start) + units <= units_left
 
             for idx in chosen:
                 self._check_running(db, campaign)
@@ -365,27 +370,7 @@ class ResearchAgent:
                 for info in infos:
                     if info.live_broadcast in ("live", "upcoming"):
                         continue
-                    db.add(
-                        DiscoveredVideo(
-                            campaign_id=campaign_id,
-                            session_id=session_id,
-                            youtube_video_id=info.video_id,
-                            url=info.url,
-                            title=info.title[:500],
-                            channel_id=info.channel_id,
-                            channel_title=info.channel_title,
-                            description=info.description,
-                            tags=info.tags,
-                            thumbnail_url=info.thumbnail_url,
-                            published_at=info.published_at,
-                            duration_seconds=info.duration_seconds,
-                            view_count=info.view_count,
-                            like_count=info.like_count,
-                            comment_count=info.comment_count,
-                            search_query=query[:500],
-                            discovered_at=self.now(),
-                        )
-                    )
+                    db.add(self._new_video(info, campaign_id, session_id, query))
                     added += 1
                 remaining -= added
                 stats.discovered += added
@@ -396,13 +381,68 @@ class ResearchAgent:
                 )
                 db.commit()
                 if app_search:
-                    app_search = self._search_in_app(db, campaign_id, session_id, query, ids, settings)
+                    app_search, app_added, lookups_used = self._search_in_app(
+                        db, campaign_id, session_id, query, ids, settings,
+                        sample_ids=sample_ids, discover_left=remaining, lookups_left=lookups_left,
+                        can_spend=can_spend,
+                    )
+                    remaining -= app_added
+                    lookups_left -= lookups_used
+                    stats.discovered += app_added
+
+    def _new_video(self, info, campaign_id: int, session_id: int, query: str, *, app_rank: int | None = None,
+                   via: str = "api") -> DiscoveredVideo:
+        return DiscoveredVideo(
+            campaign_id=campaign_id,
+            session_id=session_id,
+            youtube_video_id=info.video_id,
+            url=info.url,
+            title=info.title[:500],
+            channel_id=info.channel_id,
+            channel_title=info.channel_title,
+            description=info.description,
+            tags=info.tags,
+            thumbnail_url=info.thumbnail_url,
+            published_at=info.published_at,
+            duration_seconds=info.duration_seconds,
+            view_count=info.view_count,
+            like_count=info.like_count,
+            comment_count=info.comment_count,
+            search_query=query[:500],
+            app_search_rank=app_rank,
+            discovered_via=via,
+            discovered_at=self.now(),
+        )
+
+    def _app_lookups_today(self, db: Session, campaign_id: int, settings) -> int:
+        start, end = local_day_bounds(settings, self.now())
+        return db.scalar(
+            select(func.count(ActivityLog.id)).where(
+                ActivityLog.campaign_id == campaign_id, ActivityLog.event == "app_lookup",
+                ActivityLog.created_at >= start, ActivityLog.created_at < end,
+            )
+        ) or 0
+
+    def _lookup_app_video(self, title: str, channel: str | None):
+        """Identify a video seen only in the app: search its exact title with the
+        API (100 + 1 units) and accept only an exact title (and channel) match."""
+        ids = self.youtube.search(title, 5, order="relevance")
+        want_title, want_channel = normalize_title(title), normalize_title(channel or "")
+        for info in self.youtube.get_videos(ids) if ids else []:
+            if normalize_title(info.title) != want_title:
+                continue
+            if want_channel and normalize_title(info.channel_title or "") != want_channel:
+                continue
+            return info
+        return None
 
     def _search_in_app(self, db: Session, campaign_id: int, session_id: int, query: str,
-                       api_ids: list[str], settings) -> bool:
-        """Search the same query in the YouTube app on the phone and record each
-        API result's position in the app's list. Returns False if the device
-        failed (no more in-app searches this session)."""
+                       api_ids: list[str], settings, *, sample_ids: set[str], discover_left: int,
+                       lookups_left: int, can_spend) -> tuple[bool, int, int]:
+        """Search the same query in the YouTube app on the phone. The app's order
+        is recorded on every result (it drives what is analysed first); videos
+        seen only in the app are identified with the API, within a daily cap.
+        Returns (device still usable, videos added, lookups used)."""
         try:
             found = search_in_app(self.device, query, max_results=settings.results_per_query,  # type: ignore[arg-type]
                                   sleep=self.sleep)
@@ -411,7 +451,7 @@ class ResearchAgent:
             activity.record(db, "device_error", f"In-app search failed, continuing with API results: {exc}",
                             campaign_id=campaign_id, session_id=session_id, level="warning")
             db.commit()
-            return False
+            return False, 0, 0
         ranks = {}
         for r in found.results:
             ranks.setdefault(normalize_title(r.title), r.rank)
@@ -428,18 +468,64 @@ class ResearchAgent:
                 if row.app_search_rank is None or rank < row.app_search_rank:
                     row.app_search_rank = rank
         matched_titles = {normalize_title(r.title) for r in rows}
-        unmatched = [r.title for r in found.results if normalize_title(r.title) not in matched_titles]
+        app_only = [r for r in found.results if normalize_title(r.title) not in matched_titles]
+
+        added = used = 0
+        not_looked_up: list[str] = []
+        for r in app_only:  # in the app's order
+            # Already in this campaign under the same title (e.g. from an earlier search): no lookup needed.
+            known = db.scalars(select(DiscoveredVideo).where(
+                DiscoveredVideo.campaign_id == campaign_id, func.lower(DiscoveredVideo.title) == r.title.lower()[:500]
+            )).first()
+            if known is not None:
+                if known.app_search_rank is None or r.rank < known.app_search_rank:
+                    known.app_search_rank = r.rank
+                continue
+            if used >= lookups_left or added >= discover_left or not can_spend(101):
+                not_looked_up.append(r.title)
+                continue
+            used += 1
+            try:
+                info = self._lookup_app_video(r.title, r.channel)
+            except YouTubeQuotaExceeded:
+                not_looked_up.append(r.title)
+                lookups_left = used  # stop looking up
+                continue
+            except YouTubeError as exc:
+                info = None
+                log.warning("app lookup failed for %r: %s", r.title, exc)
+            outcome = "not identified"
+            if info is not None and info.video_id not in sample_ids and info.live_broadcast not in ("live", "upcoming"):
+                existing = db.scalars(select(DiscoveredVideo).where(
+                    DiscoveredVideo.campaign_id == campaign_id, DiscoveredVideo.youtube_video_id == info.video_id
+                )).first()
+                if existing is not None:
+                    if existing.app_search_rank is None or r.rank < existing.app_search_rank:
+                        existing.app_search_rank = r.rank
+                    outcome = "already known"
+                else:
+                    db.add(self._new_video(info, campaign_id, session_id, query, app_rank=r.rank, via="app"))
+                    added += 1
+                    outcome = "added"
+            activity.record(
+                db, "app_lookup", f"Looked up app result #{r.rank} '{r.title}': {outcome}",
+                campaign_id=campaign_id, session_id=session_id,
+                data={"title": r.title, "channel": r.channel, "rank": r.rank,
+                      "video_id": info.video_id if info else None, "outcome": outcome},
+            )
+
         activity.record(
             db, "app_search",
             f"Searched '{found.query}' in the YouTube app: {len(found.results)} results read, "
-            f"{matched} matched API results",
+            f"{matched} matched API results, {added} more added from the app",
             campaign_id=campaign_id, session_id=session_id,
             level="info" if found.results else "warning",
             data={"query": found.query, "results": len(found.results), "matched": matched,
-                  "only_in_app": unmatched[:15], "notes": found.notes[:10]},
+                  "added_from_app": added, "lookups": used,
+                  "not_looked_up": not_looked_up[:15], "notes": found.notes[:10]},
         )
         db.commit()
-        return True
+        return True, added, used
 
     # Step C (selection) ----------------------------------------------------
     def _triage(self, campaign_id: int, session_id: int, stats: SessionStats) -> None:
@@ -449,7 +535,7 @@ class ResearchAgent:
             candidates = db.scalars(
                 select(DiscoveredVideo)
                 .where(DiscoveredVideo.campaign_id == campaign_id, DiscoveredVideo.status == VideoStatus.DISCOVERED)
-                .order_by(DiscoveredVideo.discovered_at.desc())
+                .order_by(DiscoveredVideo.app_search_rank.asc().nulls_last(), DiscoveredVideo.discovered_at.desc())
                 .limit(TRIAGE_BATCH)
             ).all()
             if not candidates:
@@ -507,7 +593,12 @@ class ResearchAgent:
             videos = db.scalars(
                 select(DiscoveredVideo)
                 .where(DiscoveredVideo.campaign_id == campaign_id, DiscoveredVideo.status == VideoStatus.SELECTED)
-                .order_by(DiscoveredVideo.relevance_score.desc().nulls_last(), DiscoveredVideo.discovered_at.desc())
+                # The app's own order comes first; then Claude's relevance score.
+                .order_by(
+                    DiscoveredVideo.app_search_rank.asc().nulls_last(),
+                    DiscoveredVideo.relevance_score.desc().nulls_last(),
+                    DiscoveredVideo.discovered_at.desc(),
+                )
                 .limit(budget)
             ).all()
             ctx = self._context(db, campaign)

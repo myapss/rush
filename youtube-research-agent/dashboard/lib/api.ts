@@ -53,6 +53,7 @@ export interface AgentSettings {
   watch_full_video: boolean;
   comment_drafts_enabled: boolean;
   daily_comment_post_limit: number;
+  daily_app_lookup_limit: number;
 }
 
 export interface CampaignDetail {
@@ -118,6 +119,7 @@ export interface Video {
   comment_count: number | null;
   search_query: string | null;
   app_search_rank: number | null;
+  discovered_via: "api" | "app";
   relevance_score: number | null;
   triage_reason: string | null;
   status: string;

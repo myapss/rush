@@ -123,7 +123,7 @@ export function VideosPanel({ campaignId, tick }: { campaignId: number; tick: nu
                   <Lists a={[["Key topics", a.key_topics], ["Discussion points", a.discussion_points], ["Insights", a.insights]]} />
                   {a.watch_notes && <p className="small muted">Playback notes ({a.frames_analysed} frames): {a.watch_notes}</p>}
                   <p className="small muted">
-                    Found via “{v.search_query}”
+                    {v.discovered_via === "app" ? "Found in the YouTube app" : "Found"} via “{v.search_query}”
                     {v.app_search_rank ? ` · #${v.app_search_rank} in YouTube app search` : ""} · discovered{" "}
                     {when(v.discovered_at)}
                   </p>
@@ -513,6 +513,7 @@ const NUMBER_FIELDS: [NumKey, string][] = [
   ["frames_per_video", "Screenshots per video"],
   ["max_video_minutes_to_watch", "Only watch videos shorter than (minutes)"],
   ["daily_comment_post_limit", "Max comments you can approve & post per day"],
+  ["daily_app_lookup_limit", "Daily lookups of videos seen only in the app (≈101 quota units each)"],
 ];
 
 export function SettingsPanel({
@@ -601,7 +602,7 @@ export function SettingsPanel({
           checked={form.device_search_enabled}
           onChange={(e) => setForm({ ...form, device_search_enabled: e.target.checked })}
         />
-        Also search each query in the YouTube app on the phone and record where videos rank there
+        Search each query in the YouTube app on the phone; the app&apos;s order decides what is analysed first
       </label>
       <label className="check">
         <input

@@ -144,6 +144,9 @@ say so and score conservatively rather than guessing.
 - Decide contextually. Compare against the niche profile and the list of videos already researched; \
 reward genuinely new angles and penalise near-duplicates and low-effort reuploads.
 - View counts reflect popularity, not quality or relevance. Use them as one signal among several.
+- rank_in_youtube_app_search, when present, is the video's position in the YouTube app's own search \
+results on a real phone (1 = top). It shows what viewers actually see first for that search; weigh it \
+strongly, but still skip videos that are not relevant to the niche.
 
 Decisions:
 - SAVE: highly relevant and worth the human studying in full.

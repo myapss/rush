@@ -71,6 +71,7 @@ class SettingsIn(BaseModel):
     watch_full_video: bool | None = None
     comment_drafts_enabled: bool | None = None
     daily_comment_post_limit: int | None = Field(default=None, ge=0, le=50)
+    daily_app_lookup_limit: int | None = Field(default=None, ge=0, le=50)
 
     @field_validator("operating_days")
     @classmethod
@@ -120,6 +121,7 @@ class SettingsOut(ORM):
     watch_full_video: bool
     comment_drafts_enabled: bool
     daily_comment_post_limit: int
+    daily_app_lookup_limit: int
 
 
 class CampaignOut(ORM):
@@ -175,6 +177,7 @@ class VideoOut(ORM):
     comment_count: int | None
     search_query: str | None
     app_search_rank: int | None = None
+    discovered_via: str = "api"
     relevance_score: float | None
     triage_reason: str | None
     status: str

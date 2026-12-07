@@ -7,8 +7,9 @@ and optional keywords. It then runs on a schedule:
    one), analysed by Claude into a niche profile and a set of search queries.
 2. **Discovers videos** with the YouTube Data API v3, without re-processing
    videos it has already seen.
-   Optionally the phone also searches each query in the YouTube app and records
-   where each video ranks there.
+   With in-app search on, the phone also searches each query in the YouTube app;
+   the app's order decides what is analysed first, and videos seen only in the
+   app are identified by title (capped per day) and added.
 3. **Selects and watches**: Claude triages new results. On one DeviceFarm.io
    Android phone, each chosen video is opened (from the app's own search
    results when in-app search is on) and watched for a bounded window or from
@@ -38,7 +39,7 @@ and optional keywords. It then runs on a schedule:
 | Integration | Status |
 |---|---|
 | PostgreSQL, Redis, Celery worker and beat, FastAPI, dashboard | Tested together (local services and `docker compose`). |
-| Research workflow (discovery, de-duplication, triage, watching, decisions, drafts, limits, schedule, pause/stop, error recovery) | Tested end to end against real PostgreSQL, with simulated YouTube, Claude and device (97 tests). |
+| Research workflow (discovery, de-duplication, triage, watching, decisions, drafts, limits, schedule, pause/stop, error recovery) | Tested end to end against real PostgreSQL, with simulated YouTube, Claude and device (98 tests). |
 | Claude API | Request shape verified against the SDK with a mocked HTTP transport. **Not exercised against the live API** (no key in the build environment). |
 | YouTube Data API v3 | Client verified with a mocked HTTP transport (params, quota accounting, retries, quota errors). **Not exercised against the live API** (no key). |
 | Approve & post (Google OAuth, `commentThreads.insert`) | Consent URL, signed state, token exchange and refresh, comment insert and error mapping, encrypted token storage, caps and double-post protection tested against simulated Google endpoints. **Not exercised against real Google** (no OAuth client in the build environment). |

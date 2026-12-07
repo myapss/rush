@@ -63,8 +63,13 @@ ADB commands the agent runs (`backend/app/services/device.py`):
    icon, types the query, reads the result list over a few slow scrolls, and
    closes the app. Results are matched by title to the YouTube Data API results
    for the same query; each matched video gets an `app_search_rank` (shown on
-   the dashboard and given to Claude). Titles seen only in the app are listed
-   in the activity log. When Claude selects a ranked video, the phone opens it
+   the dashboard and given to Claude). **The app's order comes first**: triage
+   and analysis take videos by app rank, then by Claude's relevance score.
+   Results seen only in the app are identified with an exact-title API search
+   (title and channel must match; about 101 quota units each), up to
+   *Daily lookups of videos seen only in the app* (default 10) per campaign,
+   and added as `discovered_via = app`. Results that could not be identified,
+   or were over the cap, are listed in the activity log. When Claude selects a ranked video, the phone opens it
    the way a viewer would: it searches the same query again, scrolls to the
    result card and taps it (falling back to opening the link directly). The Data API stays the source of video IDs and stats,
    because the app's screen does not expose IDs.

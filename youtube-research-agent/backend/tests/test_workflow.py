@@ -101,11 +101,16 @@ def test_navigation_can_be_disabled(client, fakes, dispatcher):
 
 
 def test_in_app_search_ranks_results_and_full_video_watch(client, fakes, dispatcher):
+    import dataclasses
+
     device = fakes["device"]
     device.app_results = lambda q: [f"{q} part 2", "Only in the app", f"{q} part 1"]
+    yt = fakes["youtube"]
+    yt.add("APPONLY0001", "Only in the app")
+    yt.videos["APPONLY0001"] = dataclasses.replace(yt.videos["APPONLY0001"], channel_title="Baker")
     cid = create(client)
     r = client.put(f"/api/campaigns/{cid}/settings", json={
-        "device_search_enabled": True, "watch_full_video": True, "analyses_per_session": 2,
+        "device_search_enabled": True, "watch_full_video": True, "analyses_per_session": 3,
         "device_read_transcript": False,
     })
     assert r.status_code == 200 and r.json()["device_search_enabled"] and r.json()["watch_full_video"]
@@ -114,7 +119,7 @@ def test_in_app_search_ranks_results_and_full_video_watch(client, fakes, dispatc
     typed = [e for e in device.log if e.startswith("type ")]
     # Two discovery searches, then each analysed video is opened from its search results
     assert typed[:2] == ["type sourdough starter tips", "type sourdough shaping"]
-    assert len(typed) == 4
+    assert len(typed) == 5
     # Only the search box and safe navigation were touched
     taps = {e for e in device.log if e.startswith("tap") and "play video" not in e}
     assert taps <= {"tap Search com.google.android.youtube:id/menu_item_1", "tap ...more"}
@@ -124,17 +129,37 @@ def test_in_app_search_ranks_results_and_full_video_watch(client, fakes, dispatc
     assert ranked == {
         "sourdough starter tips part 2": 1, "sourdough starter tips part 1": 3,
         "sourdough shaping part 2": 1, "sourdough shaping part 1": 3,
+        "Only in the app": 2,
     }
+    # The app-only video was identified by its exact title once, then reused
+    app_only = next(v for v in videos if v["title"] == "Only in the app")
+    assert app_only["discovered_via"] == "app" and app_only["youtube_video_id"] == "APPONLY0001"
+    assert yt.searches.count(("Only in the app", "relevance")) == 1
     events = client.get(f"/api/campaigns/{cid}/activity").json()
-    app_events = [e for e in events if e["event"] == "app_search"]
-    assert len(app_events) == 2 and app_events[0]["data"]["only_in_app"] == ["Only in the app"]
+    lookups = [e for e in events if e["event"] == "app_lookup"]
+    assert len(lookups) == 1 and lookups[0]["data"]["outcome"] == "added"
+
+    # App order first: the two #1 results, then the #2 (app-only) video
+    assert [vid for vid, _ in fakes["brain"].evaluated][2] == "APPONLY0001"
 
     # Full-video watching: 600 s videos are watched to 5 s before the end
     watched = [e for e in events if e["event"] == "watched"]
-    assert len(watched) == 2 and all("~595s" in e["message"] for e in watched)
+    assert len(watched) == 3 and all("~595s" in e["message"] for e in watched)
     assert all("opened from in-app search" in e["message"] for e in watched)
     # The phone tapped the chosen result cards, not engagement controls
-    assert sum(1 for e in device.log if e.startswith("tap ") and "play video" in e) == 2
+    assert sum(1 for e in device.log if e.startswith("tap ") and "play video" in e) == 3
+
+
+def test_app_only_lookups_respect_daily_cap(client, fakes, dispatcher):
+    fakes["device"].app_results = lambda q: ["Seen only in the app A", "Seen only in the app B"]
+    cid = create(client)
+    client.put(f"/api/campaigns/{cid}/settings", json={"device_search_enabled": True, "daily_app_lookup_limit": 1})
+    client.post(f"/api/campaigns/{cid}/start")
+    events = client.get(f"/api/campaigns/{cid}/activity").json()
+    assert len([e for e in events if e["event"] == "app_lookup"]) == 1
+    app_events = [e for e in events if e["event"] == "app_search"]
+    skipped = [t for e in app_events for t in e["data"]["not_looked_up"]]
+    assert "Seen only in the app B" in skipped
 
 
 def test_full_video_watch_respects_session_time_budget(client, fakes, dispatcher, monkeypatch):
