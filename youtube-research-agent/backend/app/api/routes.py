@@ -84,7 +84,7 @@ def status(db: Session = Depends(get_db)) -> dict:
         "safety": {
             "auto_engagement": False,
             "note": "The agent never posts comments, likes, subscribes or otherwise engages. "
-            "Comment drafts require human review and are posted manually, if at all.",
+            "Comment drafts require human review; a comment is posted only when a person clicks Approve & post.",
         },
     }
 
@@ -382,12 +382,14 @@ def get_video(video_id: int, db: Session = Depends(get_db)) -> dict:
 
 
 # --------------------------------------------------------------------------
-# Comment drafts (human review only — nothing is ever posted)
+# Comment drafts (human review; posting only via the human "Approve & post" action)
 # --------------------------------------------------------------------------
 def _draft_out(d: CommentDraft) -> DraftOut:
     out = DraftOut.model_validate(d)
     out.video_title = d.video.title if d.video else None
     out.video_url = d.video.url if d.video else None
+    if d.posted_comment_id and d.video:
+        out.comment_url = f"{d.video.url}&lc={d.posted_comment_id}"
     return out
 
 
@@ -430,7 +432,7 @@ def edit_draft(draft_id: int, body: DraftReview, db: Session = Depends(get_db)):
 
 @router.post("/drafts/{draft_id}/approve", response_model=DraftOut)
 def approve_draft(draft_id: int, body: DraftReview | None = None, db: Session = Depends(get_db)):
-    """Marks the draft approved for the human to post manually. The system never posts it."""
+    """Marks the draft approved for the human to post by hand. Use /post to post it via the API."""
     return _review(db, draft_id, body or DraftReview(), DraftStatus.APPROVED)
 
 

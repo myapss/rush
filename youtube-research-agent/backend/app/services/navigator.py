@@ -43,6 +43,7 @@ class WatchResult:
     popups_dismissed: int = 0
     notes: list[str] = field(default_factory=list)
     watched_seconds: int = 0
+    opened_from_search: bool = False
 
     def summary(self) -> str:
         parts = [f"{len(self.frames)} frames"]
@@ -51,6 +52,8 @@ class WatchResult:
         if self.popups_dismissed:
             parts.append(f"{self.popups_dismissed} pop-up(s) dismissed")
         parts.append("transcript read" if self.transcript else "no transcript")
+        if self.opened_from_search:
+            parts.insert(0, "opened from in-app search")
         return ", ".join(parts)
 
 
@@ -169,6 +172,7 @@ def watch_and_capture(
     *,
     navigate: bool = True,
     read_transcript: bool = True,
+    open_from: tuple[str, str] | None = None,
     sleep=time.sleep,
 ) -> WatchResult:
     """Play a video for a bounded research window, capture frames and
@@ -182,14 +186,17 @@ def watch_and_capture(
     interval = max((window - lead_in) // frames, 1)
     result = WatchResult()
 
-    try:
-        device.open_video(url)
-    except DeviceError as exc:
-        # The VIEW intent can fail if the app is not running yet: open it first.
-        result.notes.append(f"open via intent failed ({exc}); launching app first")
-        device.open_app(getattr(device, "youtube_package", None) or "com.google.android.youtube")
-        sleep(3)
-        device.open_video(url)
+    # Preferred: arrive like a viewer, via the app's search results (query, title).
+    opened = bool(open_from) and navigate and open_from_search(device, open_from[0], open_from[1], result, sleep)
+    if not opened:
+        try:
+            device.open_video(url)
+        except DeviceError as exc:
+            # The VIEW intent can fail if the app is not running yet: open it first.
+            result.notes.append(f"open via intent failed ({exc}); launching app first")
+            device.open_app(getattr(device, "youtube_package", None) or "com.google.android.youtube")
+            sleep(3)
+            device.open_video(url)
     try:
         sleep(lead_in)
         elapsed = lead_in
@@ -266,22 +273,13 @@ def search_in_app(
     list (titles and channels, in the order the app shows them). Nothing is
     opened, liked or subscribed to; the app is closed afterwards."""
     out = AppSearch(query=query)
-    package = getattr(device, "youtube_package", None) or "com.google.android.youtube"
     nav = WatchResult()
     try:
-        device.open_app(package)
-        sleep(4)
-        handle_interruptions(device, nav, sleep, max_polls=2)
-        elements = device.ui_elements()
-        width, height = _screen(elements)
-        button = find(elements, SEARCH_BUTTON)
-        if button is None:
+        started = _start_search(device, query, nav, sleep)
+        if started is None:
             out.notes.append("search button not found on the home screen")
             return out
-        device.tap(*button.center)
-        sleep(2)
-        out.query = device.type_search(query)
-        sleep(4)
+        out.query, width, height = started
         seen: set[str] = set()
         for page in range(pages):
             new = 0
@@ -307,6 +305,52 @@ def search_in_app(
     finally:
         out.notes.extend(nav.notes)
         device.stop_playback()
+
+
+def _start_search(device: DeviceController, query: str, nav: WatchResult, sleep) -> tuple[str, int, int] | None:
+    """Open the app, tap the search icon, type and submit the query."""
+    package = getattr(device, "youtube_package", None) or "com.google.android.youtube"
+    device.open_app(package)
+    sleep(4)
+    handle_interruptions(device, nav, sleep, max_polls=2)
+    elements = device.ui_elements()
+    width, height = _screen(elements)
+    button = find(elements, SEARCH_BUTTON)
+    if button is None:
+        return None
+    device.tap(*button.center)
+    sleep(2)
+    typed = device.type_search(query)
+    sleep(4)
+    return typed, width, height
+
+
+def open_from_search(device: DeviceController, query: str, title: str, result: WatchResult,
+                     sleep=time.sleep, pages: int = 4) -> bool:
+    """Search `query` in the app, scroll to the result titled `title` and tap
+    it, the way a viewer arrives at a video. False (with a note) if it could
+    not be found or tapped; the caller then opens the video directly."""
+    wanted = normalize_title(title)
+    try:
+        started = _start_search(device, query, result, sleep)
+        if started is None:
+            result.notes.append("open from search: search button not found")
+            return False
+        _, width, height = started
+        for _ in range(pages):
+            for el in device.ui_elements():
+                parsed = parse_result_desc(el.desc)
+                if parsed and normalize_title(parsed[0]) == wanted:
+                    device.tap(*el.center)
+                    result.opened_from_search = True
+                    return True
+            device.swipe(width // 2, int(height * 0.8), width // 2, int(height * 0.3), 700)
+            sleep(3)
+        result.notes.append("open from search: video not found in the app's results")
+        return False
+    except NAV_ERRORS as exc:
+        result.notes.append(f"open from search: {exc}")
+        return False
 
 
 def normalize_title(title: str) -> str:

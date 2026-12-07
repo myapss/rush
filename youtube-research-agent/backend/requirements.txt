@@ -12,3 +12,4 @@ pydantic-settings>=2.16
 httpx>=0.29
 isodate>=0.7
 pillow>=13
+cryptography>=51

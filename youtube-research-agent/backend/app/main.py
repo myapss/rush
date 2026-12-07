@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.deps import require_token
 from app.api.routes import router
+from app.api.youtube_routes import router as youtube_router
 from app.config import get_settings
 from app.db import session_scope
 
@@ -30,7 +31,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
         title="YouTube Niche Research Agent",
         version="1.0.0",
-        description="Single-device YouTube niche research assistant. Read-only research; never engages.",
+        description="Single-device YouTube niche research assistant. Research is read-only; comments are "
+        "posted only when a person approves each one.",
     )
     app.add_middleware(
         CORSMiddleware,
@@ -39,6 +41,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     app.include_router(router, dependencies=[Depends(require_token)])
+    app.include_router(youtube_router, dependencies=[Depends(require_token)])
 
     @app.get("/healthz")
     def healthz() -> dict:

@@ -68,7 +68,7 @@ export default function Dashboard() {
       <header className="topbar">
         <div>
           <h1>YouTube Niche Research Agent</h1>
-          <p className="muted">Research only — the agent never likes, subscribes, or posts comments.</p>
+          <p className="muted">The agent researches; it never likes or subscribes, and a comment is posted only when you approve it.</p>
         </div>
         <div className="topbar-right">
           {campaigns && campaigns.length > 0 && (

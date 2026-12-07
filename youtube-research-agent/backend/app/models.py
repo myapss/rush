@@ -74,8 +74,9 @@ class VideoStatus(str, enum.Enum):
 
 class DraftStatus(str, enum.Enum):
     PENDING = "pending"
-    APPROVED = "approved"  # approved by a human for manual posting; never auto-posted
+    APPROVED = "approved"  # approved by a human, to post by hand
     REJECTED = "rejected"
+    POSTED = "posted"  # a human clicked "Approve & post"; posted via the official API
 
 
 class SessionStatus(str, enum.Enum):
@@ -193,6 +194,8 @@ class AgentSettings(Base):
     # Watch the whole video (up to max_video_minutes_to_watch) instead of a short window
     watch_full_video: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     comment_drafts_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Max comments a person can approve-and-post per local day for this campaign
+    daily_comment_post_limit: Mapped[int] = mapped_column(Integer, default=5, server_default="5")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
     campaign: Mapped[Campaign] = relationship(back_populates="settings")
@@ -303,8 +306,29 @@ class CommentDraft(Base):
     reviewer_note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set only by the human "Approve & post" action
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    posted_comment_id: Mapped[str | None] = mapped_column(String(100))
+    posted_channel_title: Mapped[str | None] = mapped_column(String(300))
+    post_error: Mapped[str | None] = mapped_column(Text)
 
     video: Mapped[DiscoveredVideo] = relationship()
+
+
+class YouTubeAccount(Base):
+    """The user's own YouTube channel, connected with OAuth for posting
+    comments they approve. The refresh token is encrypted at rest."""
+
+    __tablename__ = "youtube_accounts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
+    channel_id: Mapped[str] = mapped_column(String(64))
+    channel_title: Mapped[str] = mapped_column(String(300))
+    refresh_token_encrypted: Mapped[str] = mapped_column(Text)
+    scope: Mapped[str] = mapped_column(Text)
+    connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_error: Mapped[str | None] = mapped_column(Text)
 
 
 class ResearchSession(Base):

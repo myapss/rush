@@ -80,6 +80,8 @@ class VideoInfo:
 class YouTubeClient(Protocol):
     def get_videos(self, video_ids: list[str]) -> list[VideoInfo]: ...
 
+    def top_comments(self, video_id: str, max_results: int = 20) -> list[str]: ...
+
     def search(
         self, query: str, max_results: int, order: str = "relevance", published_after: datetime | None = None
     ) -> list[str]: ...
@@ -180,6 +182,30 @@ class YouTubeDataAPI:
                 continue
             raise YouTubeError(f"YouTube API {resp.status_code} {reason}: {resp.text[:300]}")
         raise YouTubeTransientError("unreachable")
+
+    def top_comments(self, video_id: str, max_results: int = 20) -> list[str]:
+        """Most relevant existing top-level comments (commentThreads.list, 1 unit),
+        so drafts add something new instead of repeating them."""
+        try:
+            data = self._get(
+                "commentThreads",
+                {"part": "snippet", "videoId": video_id, "order": "relevance",
+                 "maxResults": max(1, min(max_results, 100)), "textFormat": "plainText"},
+                1,
+            )
+        except (YouTubeQuotaExceeded, YouTubeTransientError):
+            raise
+        except YouTubeError as exc:
+            if "commentsDisabled" in str(exc) or "videoNotFound" in str(exc):
+                return []
+            raise
+        out = []
+        for item in data.get("items", []):
+            snip = item.get("snippet", {}).get("topLevelComment", {}).get("snippet", {})
+            text = (snip.get("textOriginal") or snip.get("textDisplay") or "").strip()
+            if text:
+                out.append(text[:500])
+        return out
 
     def get_videos(self, video_ids: list[str]) -> list[VideoInfo]:
         out: list[VideoInfo] = []

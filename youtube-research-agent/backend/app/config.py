@@ -51,6 +51,16 @@ class Settings(BaseSettings):
     device_youtube_package: str = "com.google.android.youtube"
     device_command_timeout_s: int = 30
 
+    # --- Posting approved comments (optional) ---------------------------
+    # Google Cloud OAuth client (type "Web application") with the YouTube Data
+    # API v3 enabled. Authorised redirect URI:
+    #   <PUBLIC_DASHBOARD_URL>/api/youtube/oauth/callback
+    google_oauth_client_id: str | None = None
+    google_oauth_client_secret: str | None = None
+    public_dashboard_url: str = "http://localhost:3000"
+    # >= 32 random characters; encrypts the stored refresh token. Keep it stable.
+    token_encryption_key: str | None = None
+
     # --- Scheduler ------------------------------------------------------
     scheduler_tick_seconds: int = 60
     session_stale_after_minutes: int = 120

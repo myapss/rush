@@ -536,6 +536,9 @@ class ResearchAgent:
                             video.duration_seconds,
                             navigate=settings.device_navigation_enabled,
                             read_transcript=settings.device_read_transcript,
+                            open_from=(video.search_query, video.title)
+                            if settings.device_search_enabled and video.app_search_rank and video.search_query
+                            else None,
                             sleep=self.sleep,
                         )
                         frames = watch.frames
@@ -555,10 +558,15 @@ class ResearchAgent:
                                         campaign_id=campaign_id, session_id=session_id, level="warning")
                 transcript = fetch_transcript(video.youtube_video_id, self.transcript_provider) or device_transcript
                 recent = self._recent_research(db, campaign_id)
+                review = _review_from_row(video, transcript)
+                if settings.comment_drafts_enabled and video.comment_count != 0:
+                    try:
+                        review.top_comments = self.youtube.top_comments(video.youtube_video_id, 20)
+                    except YouTubeError as exc:
+                        activity.record(db, "comments_unavailable", f"Could not read comments on '{video.title}': {exc}",
+                                        campaign_id=campaign_id, session_id=session_id, level="warning")
                 try:
-                    d = self.brain.evaluate(
-                        ctx, _review_from_row(video, transcript), frames, recent, settings.comment_drafts_enabled
-                    )
+                    d = self.brain.evaluate(ctx, review, frames, recent, settings.comment_drafts_enabled)
                 except ClaudeRefusal as exc:
                     video.status = VideoStatus.ERROR
                     video.error = str(exc)

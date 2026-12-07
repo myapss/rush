@@ -52,6 +52,7 @@ export interface AgentSettings {
   device_search_enabled: boolean;
   watch_full_video: boolean;
   comment_drafts_enabled: boolean;
+  daily_comment_post_limit: number;
 }
 
 export interface CampaignDetail {
@@ -132,12 +133,27 @@ export interface Draft {
   video_id: number;
   text: string;
   rationale: string | null;
-  status: "pending" | "approved" | "rejected";
+  status: "pending" | "approved" | "rejected" | "posted";
   reviewer_note: string | null;
   created_at: string;
   reviewed_at: string | null;
+  posted_at: string | null;
+  posted_comment_id: string | null;
+  posted_channel_title: string | null;
+  post_error: string | null;
   video_title: string | null;
   video_url: string | null;
+  comment_url: string | null;
+}
+
+export interface YouTubeAccount {
+  configured: boolean;
+  connected: boolean;
+  channel_id: string | null;
+  channel_title: string | null;
+  connected_at: string | null;
+  last_error: string | null;
+  redirect_uri: string;
 }
 
 export interface ResearchSession {

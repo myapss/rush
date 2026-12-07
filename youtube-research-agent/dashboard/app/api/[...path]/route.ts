@@ -48,3 +48,6 @@ export async function PUT(req: NextRequest, ctx: Ctx) {
 export async function PATCH(req: NextRequest, ctx: Ctx) {
   return forward(req, (await ctx.params).path);
 }
+export async function DELETE(req: NextRequest, ctx: Ctx) {
+  return forward(req, (await ctx.params).path);
+}

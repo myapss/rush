@@ -70,6 +70,7 @@ class SettingsIn(BaseModel):
     device_search_enabled: bool | None = None
     watch_full_video: bool | None = None
     comment_drafts_enabled: bool | None = None
+    daily_comment_post_limit: int | None = Field(default=None, ge=0, le=50)
 
     @field_validator("operating_days")
     @classmethod
@@ -118,6 +119,7 @@ class SettingsOut(ORM):
     device_search_enabled: bool
     watch_full_video: bool
     comment_drafts_enabled: bool
+    daily_comment_post_limit: int
 
 
 class CampaignOut(ORM):
@@ -192,8 +194,23 @@ class DraftOut(ORM):
     reviewer_note: str | None
     created_at: datetime
     reviewed_at: datetime | None
+    posted_at: datetime | None = None
+    posted_comment_id: str | None = None
+    posted_channel_title: str | None = None
+    post_error: str | None = None
     video_title: str | None = None
     video_url: str | None = None
+    comment_url: str | None = None
+
+
+class YouTubeAccountOut(BaseModel):
+    configured: bool
+    connected: bool
+    channel_id: str | None = None
+    channel_title: str | None = None
+    connected_at: datetime | None = None
+    last_error: str | None = None
+    redirect_uri: str
 
 
 class DraftReview(BaseModel):

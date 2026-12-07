@@ -52,7 +52,8 @@ def test_full_session_discovers_watches_and_decides(client, fakes, dispatcher):
     assert s["status"] == "completed", s
     # 2 queries x 5 results
     assert s["videos_discovered"] == 10
-    assert s["youtube_quota_units"] == 2 * 100 + 2
+    assert s["youtube_quota_units"] == 2 * 100 + 2 + 6  # searches, videos.list, comment reads
+    assert len(fakes["youtube"].comment_reads) == 6
     assert s["videos_analysed"] == 6  # analyses_per_session default
     assert s["videos_watched"] == 6
     assert s["claude_input_tokens"] > 0
@@ -111,9 +112,11 @@ def test_in_app_search_ranks_results_and_full_video_watch(client, fakes, dispatc
     client.post(f"/api/campaigns/{cid}/start")
 
     typed = [e for e in device.log if e.startswith("type ")]
-    assert typed == ["type sourdough starter tips", "type sourdough shaping"]
+    # Two discovery searches, then each analysed video is opened from its search results
+    assert typed[:2] == ["type sourdough starter tips", "type sourdough shaping"]
+    assert len(typed) == 4
     # Only the search box and safe navigation were touched
-    taps = {e for e in device.log if e.startswith("tap")}
+    taps = {e for e in device.log if e.startswith("tap") and "play video" not in e}
     assert taps <= {"tap Search com.google.android.youtube:id/menu_item_1", "tap ...more"}
 
     videos = client.get(f"/api/campaigns/{cid}/videos").json()
@@ -129,6 +132,9 @@ def test_in_app_search_ranks_results_and_full_video_watch(client, fakes, dispatc
     # Full-video watching: 600 s videos are watched to 5 s before the end
     watched = [e for e in events if e["event"] == "watched"]
     assert len(watched) == 2 and all("~595s" in e["message"] for e in watched)
+    assert all("opened from in-app search" in e["message"] for e in watched)
+    # The phone tapped the chosen result cards, not engagement controls
+    assert sum(1 for e in device.log if e.startswith("tap ") and "play video" in e) == 2
 
 
 def test_full_video_watch_respects_session_time_budget(client, fakes, dispatcher, monkeypatch):
@@ -388,7 +394,7 @@ def test_daily_report_and_history(client):
     assert today["date"] == "2026-12-02"
     assert today["sessions"] == 1 and today["discovered"] == 10
     assert today["analysed"] == 6 and today["watched"] == 6
-    assert today["youtube_quota_units"] == 202
+    assert today["youtube_quota_units"] == 208
     assert reports[1]["sessions"] == 0
     video = client.get(f"/api/videos/{today['top_saved'][0]['id']}").json() if today["top_saved"] else None
     if video:

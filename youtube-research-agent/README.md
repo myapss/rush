@@ -7,17 +7,25 @@ and optional keywords. It then runs on a schedule:
    one), analysed by Claude into a niche profile and a set of search queries.
 2. **Discovers videos** with the YouTube Data API v3, without re-processing
    videos it has already seen.
-3. **Selects and watches**: Claude triages new results. Relevant ones are
-   opened on one DeviceFarm.io Android phone for a short, bounded window while
-   screenshots are taken, then playback is stopped.
+   Optionally the phone also searches each query in the YouTube app and records
+   where each video ranks there.
+3. **Selects and watches**: Claude triages new results. On one DeviceFarm.io
+   Android phone, each chosen video is opened (from the app's own search
+   results when in-app search is on) and watched for a bounded window or from
+   start to end, while screenshots are taken and the transcript is read.
 4. **Decides**: Claude classifies each video as **SAVE**, **ANALYSE**,
-   **COMMENT DRAFT** or **SKIP**, with scores and an explanation.
-5. **Reports**: a Next.js dashboard shows status, results, comment drafts
-   awaiting approval, history and daily reports.
+   **COMMENT DRAFT** or **SKIP**, with scores and an explanation. Comment
+   drafts are written from what was watched and from the comments already on
+   the video, so they add something new.
+5. **Reports and Approve & post**: a Next.js dashboard shows status, results,
+   comment drafts, history and daily reports. You can edit a draft and press
+   **Approve & post** to publish it on your own channel through the official
+   YouTube API.
 
-> **Research only.** The agent never posts comments, likes, subscribes or
-> performs any other engagement. Comment drafts are suggestions for a human to
-> review and, if they choose, post by hand. The phone can open the YouTube app,
+> **A person approves every comment.** The agent never posts, likes or
+> subscribes on its own. A comment is published only when you press
+> **Approve & post** on that one draft (with a confirmation, a daily cap per
+> campaign and at least 60 s between posts). The phone can open the YouTube app,
 > search in it, watch whole videos, tap and swipe, but only to research (search,
 > skip ads, close pop-ups, open the description and transcript). Every tap is
 > checked against the live screen and refused if it lands on like, subscribe,
@@ -30,9 +38,10 @@ and optional keywords. It then runs on a schedule:
 | Integration | Status |
 |---|---|
 | PostgreSQL, Redis, Celery worker and beat, FastAPI, dashboard | Tested together (local services and `docker compose`). |
-| Research workflow (discovery, de-duplication, triage, watching, decisions, drafts, limits, schedule, pause/stop, error recovery) | Tested end to end against real PostgreSQL, with simulated YouTube, Claude and device (81+ tests). |
+| Research workflow (discovery, de-duplication, triage, watching, decisions, drafts, limits, schedule, pause/stop, error recovery) | Tested end to end against real PostgreSQL, with simulated YouTube, Claude and device (97 tests). |
 | Claude API | Request shape verified against the SDK with a mocked HTTP transport. **Not exercised against the live API** (no key in the build environment). |
 | YouTube Data API v3 | Client verified with a mocked HTTP transport (params, quota accounting, retries, quota errors). **Not exercised against the live API** (no key). |
+| Approve & post (Google OAuth, `commentThreads.insert`) | Consent URL, signed state, token exchange and refresh, comment insert and error mapping, encrypted token storage, caps and double-post protection tested against simulated Google endpoints. **Not exercised against real Google** (no OAuth client in the build environment). |
 | DeviceFarm.io phone | **Not tested on a real device.** Uses standard ADB from DeviceFarm's Automation add-on; DeviceFarm's REST/MCP endpoints could not be confirmed and are not used. Details: [docs/DEVICEFARM.md](docs/DEVICEFARM.md). |
 
 ## Architecture
@@ -175,13 +184,36 @@ auth, the YouTube client, the ADB controller, and the Claude request shape.
    the live state.
 3. **Videos** tab: filter by decision, and click a video for scores, topics and
    insights.
-4. **Comment drafts**: edit, approve or reject. Approving only marks the draft
-   approved; copy the text and post it yourself if you want to.
+4. **Comment drafts**: connect your YouTube channel once (**Connect YouTube**),
+   then for each draft: edit it if you like and press **Approve & post**, or
+   **Approve only** (to post by hand later), or **Reject**. Posted comments
+   move to the *Posted* filter with a link to the comment on YouTube.
 5. **Settings**: operating hours and days, time zone, interval, daily limits,
    watch window, comment drafts on or off.
 6. **Change niche** re-analyses the sample and regenerates search queries.
    **Submit another sample** adds a new reference video, and its queries are
    tried first.
+
+## Setting up Approve & post (optional)
+
+1. In [Google Cloud Console](https://console.cloud.google.com/): create or pick
+   a project, enable **YouTube Data API v3**, and configure the OAuth consent
+   screen (External; add your own Google account as a test user while the app
+   is unverified).
+2. Create credentials: **OAuth client ID**, type **Web application**, with the
+   authorised redirect URI
+   `<PUBLIC_DASHBOARD_URL>/api/youtube/oauth/callback`
+   (for local use: `http://localhost:3000/api/youtube/oauth/callback`).
+3. Set in `.env`: `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`,
+   `PUBLIC_DASHBOARD_URL`, and `TOKEN_ENCRYPTION_KEY` (at least 32 random
+   characters, e.g. `openssl rand -base64 48`; keep it stable, it decrypts the
+   stored grant). Restart the API.
+4. In the dashboard, open **Comment drafts** and press **Connect YouTube**.
+   Sign in with the Google account that owns the channel you want to post as.
+
+Scope requested: `https://www.googleapis.com/auth/youtube.force-ssl` (required
+by `commentThreads.insert`). Posting costs 50 quota units per comment, from the
+OAuth project's quota. **Disconnect** revokes the grant at Google and deletes it.
 
 ## Deployment
 
@@ -201,9 +233,13 @@ auth, the YouTube client, the ADB controller, and the Claude request shape.
 
 * Read-only YouTube Data API usage, authenticated with your API key; quota is
   tracked per session and capped per day.
-* No automated engagement of any kind: no comment posting, likes,
-  subscriptions or recommendation manipulation. Device playback is bounded,
-  research-only and can be disabled.
+* No automated engagement: the agent never posts, likes or subscribes. The
+  only write action is a person pressing **Approve & post** on one draft,
+  which posts that one comment through the official API on their own channel,
+  subject to a confirmation, a daily cap and spacing between posts. The phone
+  cannot type into a comment box or tap engagement controls at all.
+* Device playback is for research, can be limited to a short window, and can be
+  disabled.
 * No bypassing of device security or platform restrictions; the device is
   driven only through the vendor-provided ADB access.
 * Secrets come only from environment variables; `.env` is git-ignored.

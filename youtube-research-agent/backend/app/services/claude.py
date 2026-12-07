@@ -112,6 +112,7 @@ class VideoForReview:
     comment_count: int | None
     transcript: str | None = None
     app_search_rank: int | None = None  # position in the YouTube app's search results
+    top_comments: list[str] | None = None  # existing comments, most relevant first
 
 
 class ResearchBrain(Protocol):
@@ -152,10 +153,17 @@ to the discussion (a question, a counterpoint, extra context). Use it only when 
 exists for this video.
 - SKIP: irrelevant, repetitive, misleading or low value.
 
-Comment drafts are only drafts: a human reviews them and decides whether to post. Write them as a thoughtful \
-viewer would, in plain language, referring to something specific in the video. Never write generic praise, \
-self-promotion, links, calls to subscribe, or anything that pretends to be a different person. You never \
-post, like, subscribe or engage on the platform."""
+Comment drafts are only drafts: the human reads each one, may edit it, and decides whether to post it \
+under their own channel. Write as that creator would, a thoughtful viewer who watched the whole video:
+- Refer to something specific from the transcript or screenshots (a step, a claim, a number, a moment), \
+not just the title or description.
+- Read the existing top comments you are given and add something they do not already say: a precise \
+question, a well-founded counterpoint, a useful addition from the niche research, or a clarification. If \
+the existing comments already cover everything worth saying, do not choose COMMENT_DRAFT.
+- One to three sentences, plain language, no hashtags, no emojis unless the niche's comments use them.
+- Never write generic praise ("great video!"), self-promotion, links, calls to subscribe or check a \
+channel, anything misleading, or anything that pretends to be a different person or a customer.
+You never post, like, subscribe or engage on the platform yourself."""
 
 
 def _video_block(v: VideoForReview) -> str:
@@ -176,6 +184,9 @@ def _video_block(v: VideoForReview) -> str:
     text = json.dumps(data, ensure_ascii=False, indent=1)
     if v.transcript:
         text += f"\n\nTranscript excerpt (may be auto-generated):\n{v.transcript[:15000]}"
+    if v.top_comments:
+        listed = "\n".join(f"- {c[:300]}" for c in v.top_comments[:20])
+        text += f"\n\nExisting top comments (do not repeat these):\n{listed}"
     return text
 
 

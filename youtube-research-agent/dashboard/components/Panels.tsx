@@ -12,6 +12,7 @@ import {
   type DailyReport,
   type Decision,
   type Draft,
+  type YouTubeAccount,
   type ResearchSession,
   type Video,
 } from "@/lib/api";
@@ -157,16 +158,19 @@ function Lists({ a }: { a: [string, string[]][] }) {
 
 // --------------------------------------------------------------------------
 export function DraftsPanel({ campaignId, tick, onChange }: { campaignId: number; tick: number; onChange: () => void }) {
-  const [status, setStatus] = useState<"pending" | "approved" | "rejected">("pending");
+  const [status, setStatus] = useState<"pending" | "approved" | "rejected" | "posted">("pending");
   const [drafts, error, reload] = useData<Draft[]>(`/campaigns/${campaignId}/drafts?status=${status}`, tick);
+  const [account, , reloadAccount] = useData<YouTubeAccount>("/youtube/account", tick);
   return (
     <div>
       <p className="small muted">
-        Drafts are suggestions for you to review. Nothing is posted automatically — approving a draft only marks it as
-        approved so you can post it yourself on YouTube if you choose.
+        Claude writes each draft after the video was watched, using the transcript, screenshots and the comments already
+        on the video. Nothing is posted automatically: a comment goes up only when you press <b>Approve &amp; post</b>{" "}
+        on it.
       </p>
+      <YouTubeAccountCard account={account} onChange={reloadAccount} />
       <div className="filters">
-        {(["pending", "approved", "rejected"] as const).map((s) => (
+        {(["pending", "approved", "posted", "rejected"] as const).map((s) => (
           <button key={s} className={status === s ? "chip active" : "chip"} onClick={() => setStatus(s)}>
             {s}
           </button>
@@ -178,6 +182,7 @@ export function DraftsPanel({ campaignId, tick, onChange }: { campaignId: number
         <DraftItem
           key={d.id}
           draft={d}
+          account={account}
           onDone={() => {
             reload();
             onChange();
@@ -188,10 +193,86 @@ export function DraftsPanel({ campaignId, tick, onChange }: { campaignId: number
   );
 }
 
-function DraftItem({ draft, onDone }: { draft: Draft; onDone: () => void }) {
-  const [text, setText] = useState(draft.text);
+function YouTubeAccountCard({ account, onChange }: { account: YouTubeAccount | null; onChange: () => void }) {
   const [err, setErr] = useState<string | null>(null);
+  if (!account) return null;
+  if (!account.configured) {
+    return (
+      <div className="callout small">
+        To post approved comments, set <code>GOOGLE_OAUTH_CLIENT_ID</code>, <code>GOOGLE_OAUTH_CLIENT_SECRET</code> and{" "}
+        <code>TOKEN_ENCRYPTION_KEY</code>, with redirect URI <code>{account.redirect_uri}</code> (see the README).
+      </div>
+    );
+  }
+  return (
+    <div className="callout small">
+      {account.connected ? (
+        <>
+          Posting as <b>{account.channel_title}</b>.{" "}
+          {account.last_error && <span className="error-text">{account.last_error} </span>}
+          <button
+            className="secondary"
+            onClick={async () => {
+              if (!confirm("Disconnect this YouTube channel? Approved comments can no longer be posted.")) return;
+              await api("/youtube/account", { method: "DELETE" });
+              onChange();
+            }}
+          >
+            Disconnect
+          </button>
+        </>
+      ) : (
+        <>
+          Connect your YouTube channel to post comments you approve.{" "}
+          <button
+            onClick={async () => {
+              try {
+                const { auth_url } = await api<{ auth_url: string }>("/youtube/connect", { method: "POST" });
+                window.location.href = auth_url;
+              } catch (e) {
+                setErr((e as Error).message);
+              }
+            }}
+          >
+            Connect YouTube
+          </button>
+        </>
+      )}
+      {err && <p className="error-text">{err}</p>}
+    </div>
+  );
+}
+
+function DraftItem({
+  draft,
+  account,
+  onDone,
+}: {
+  draft: Draft;
+  account: YouTubeAccount | null;
+  onDone: () => void;
+}) {
+  const [text, setText] = useState(draft.text);
+  const [err, setErr] = useState<string | null>(draft.post_error);
   const [copied, setCopied] = useState(false);
+  const [posting, setPosting] = useState(false);
+  const canPost = !!account?.connected && text.trim().length > 0;
+  const post = async () => {
+    const ok = confirm(
+      `Post this comment publicly on YouTube as "${account?.channel_title}"?\n\n${text.trim()}\n\nVideo: ${draft.video_title}`,
+    );
+    if (!ok) return;
+    setPosting(true);
+    setErr(null);
+    try {
+      await api(`/drafts/${draft.id}/post`, { method: "POST", body: { text } });
+      onDone();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setPosting(false);
+    }
+  };
   const review = async (action: "approve" | "reject" | "save") => {
     try {
       if (action === "save") await api(`/drafts/${draft.id}`, { method: "PATCH", body: { text } });
@@ -217,9 +298,28 @@ function DraftItem({ draft, onDone }: { draft: Draft; onDone: () => void }) {
       {draft.rationale && <p className="small muted">Why: {draft.rationale}</p>}
       {err && <p className="error-text">{err}</p>}
       <div className="buttons">
+        {(draft.status === "pending" || draft.status === "approved") && (
+          <button
+            onClick={post}
+            disabled={!canPost || posting}
+            title={account?.connected ? "Post this comment on YouTube" : "Connect your YouTube channel first"}
+          >
+            {posting ? "Posting…" : "Approve & post"}
+          </button>
+        )}
+        {draft.status === "posted" && (
+          <span className="small">
+            Posted as {draft.posted_channel_title} · {when(draft.posted_at)} ·{" "}
+            <a href={draft.comment_url ?? "#"} target="_blank" rel="noreferrer">
+              View on YouTube
+            </a>
+          </span>
+        )}
         {draft.status === "pending" && (
           <>
-            <button onClick={() => review("approve")}>Approve</button>
+            <button className="secondary" onClick={() => review("approve")}>
+              Approve only
+            </button>
             <button className="secondary" onClick={() => review("save")} disabled={text === draft.text}>
               Save edit
             </button>
@@ -412,6 +512,7 @@ const NUMBER_FIELDS: [NumKey, string][] = [
   ["watch_seconds_per_video", "Watch window per video (seconds)"],
   ["frames_per_video", "Screenshots per video"],
   ["max_video_minutes_to_watch", "Only watch videos shorter than (minutes)"],
+  ["daily_comment_post_limit", "Max comments you can approve & post per day"],
 ];
 
 export function SettingsPanel({

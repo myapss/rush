@@ -64,7 +64,9 @@ ADB commands the agent runs (`backend/app/services/device.py`):
    closes the app. Results are matched by title to the YouTube Data API results
    for the same query; each matched video gets an `app_search_rank` (shown on
    the dashboard and given to Claude). Titles seen only in the app are listed
-   in the activity log. The Data API stays the source of video IDs and stats,
+   in the activity log. When Claude selects a ranked video, the phone opens it
+   the way a viewer would: it searches the same query again, scrolls to the
+   result card and taps it (falling back to opening the link directly). The Data API stays the source of video IDs and stats,
    because the app's screen does not expose IDs.
 5. **Whole-video watching** (off by default; *Watch the whole video*). The video
    plays until 5 s before its end (so autoplay never starts another video), up

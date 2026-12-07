@@ -281,3 +281,12 @@ class Clock:
 
     def advance(self, **kw) -> None:
         self.t += timedelta(**kw)
+
+
+def _top_comments(self, video_id: str, max_results: int = 20) -> list[str]:
+    self.units_used += 1
+    self.comment_reads = getattr(self, "comment_reads", []) + [video_id]
+    return ["Great video!", "What flour do you use?"]
+
+
+FakeYouTube.top_comments = _top_comments
