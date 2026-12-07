@@ -1,0 +1,207 @@
+# YouTube Niche Research Agent
+
+A single-device research assistant. You give it a sample YouTube video, a niche
+and optional keywords. It then runs on a schedule:
+
+1. **Understands the sample**: public metadata (and a transcript if you enable
+   one), analysed by Claude into a niche profile and a set of search queries.
+2. **Discovers videos** with the YouTube Data API v3, without re-processing
+   videos it has already seen.
+3. **Selects and watches**: Claude triages new results. Relevant ones are
+   opened on one DeviceFarm.io Android phone for a short, bounded window while
+   screenshots are taken, then playback is stopped.
+4. **Decides**: Claude classifies each video as **SAVE**, **ANALYSE**,
+   **COMMENT DRAFT** or **SKIP**, with scores and an explanation.
+5. **Reports**: a Next.js dashboard shows status, results, comment drafts
+   awaiting approval, history and daily reports.
+
+> **Research only.** The agent never posts comments, likes, subscribes or
+> performs any other engagement. Comment drafts are suggestions for a human to
+> review and, if they choose, post by hand. The device controller has no tap,
+> swipe or typing capability at all (see [docs/DEVICEFARM.md](docs/DEVICEFARM.md)).
+
+## Integration status (read this first)
+
+| Integration | Status |
+|---|---|
+| PostgreSQL, Redis, Celery worker and beat, FastAPI, dashboard | Tested together (local services and `docker compose`). |
+| Research workflow (discovery, de-duplication, triage, watching, decisions, drafts, limits, schedule, pause/stop, error recovery) | Tested end to end against real PostgreSQL, with simulated YouTube, Claude and device (39 tests). |
+| Claude API | Request shape verified against the SDK with a mocked HTTP transport. **Not exercised against the live API** (no key in the build environment). |
+| YouTube Data API v3 | Client verified with a mocked HTTP transport (params, quota accounting, retries, quota errors). **Not exercised against the live API** (no key). |
+| DeviceFarm.io phone | **Not tested on a real device.** Uses standard ADB from DeviceFarm's Automation add-on; DeviceFarm's REST/MCP endpoints could not be confirmed and are not used. Details: [docs/DEVICEFARM.md](docs/DEVICEFARM.md). |
+
+## Architecture
+
+```
+ Next.js dashboard ──(server-side proxy, adds API token)──▶ FastAPI (/api)
+                                                              │
+                         PostgreSQL ◀── SQLAlchemy ───────────┤
+                                                              │ enqueue
+ Celery beat ── scheduler_tick (every 60 s) ──▶ Redis ──▶ Celery worker (concurrency 1)
+                                                              │
+              ┌───────────────────────────────┬───────────────┴────────────────┐
+              ▼                               ▼                                ▼
+   YouTube Data API v3             Claude API (structured outputs)     DeviceFarm phone (ADB)
+   search.list / videos.list       sample analysis, triage, decisions  open URL, screenshot, stop
+```
+
+* `backend/app/agent/research.py`: the research session (steps A-D).
+* `backend/app/agent/scheduler.py`: operating hours, daily limits, intervals,
+  stale-session recovery, one session at a time.
+* `backend/app/services/claude.py`: prompts and Pydantic output schemas.
+* `backend/app/services/youtube.py`: read-only YouTube client.
+* `backend/app/services/device.py`: restricted ADB controller.
+* `backend/app/models.py` and `alembic/`: the database schema (users,
+  device_connections, research_campaigns, agent_settings, sample_videos,
+  discovered_videos, video_analyses, comment_drafts, research_sessions,
+  activity_logs).
+
+### How Claude makes decisions
+
+Every Claude call returns a validated Pydantic object (structured outputs), so
+nothing is parsed from free text:
+
+* **Sample analysis**: niche, summary, subtopics, keywords, audience, format,
+  and 8-12 varied search queries.
+* **Triage** (metadata only, batched): 0-100 relevance score and whether a
+  video deserves a deeper look. Low scores are recorded as `SKIP` with the reason.
+* **Evaluation** (metadata, optional transcript, and the screenshots captured
+  during playback): relevance, quality, similarity to the sample, audience
+  interest and novelty (each 0-10), "offers something new", "deserves further
+  analysis", key topics, discussion points, insights, decision and explanation.
+  The prompt includes the last 20 researched videos, so novelty and repetition
+  are judged in context rather than by a fixed rule.
+
+Model: `claude-opus-5-5` (configurable with `CLAUDE_MODEL`); effort `medium`
+(`CLAUDE_EFFORT`). Server-side refusal fallback (`fallbacks: "default"`, beta
+`server-side-fallback-2026-07-01`) is on by default; set
+`CLAUDE_SERVER_FALLBACKS=false` on platforms that don't support it. The system
+prompt is prompt-cached.
+
+### Continuous operation
+
+* Celery beat runs `scheduler_tick` every 60 s. A running campaign starts a
+  session when it is inside its **operating hours and days** (in its own time
+  zone), the **session interval** has elapsed, **daily limits** are not reached,
+  and the device is free.
+* **Daily limits** (sessions, discovered videos, analyses, device watches,
+  YouTube quota units) reset at local midnight. When they are reached the agent
+  shows *daily limit reached* and resumes automatically the next day.
+* **Errors**: YouTube and Claude transient errors are retried with backoff. A
+  failed session is retried after ~5 minutes. If the device fails, analysis
+  continues from metadata only. A YouTube quota error stops discovery but still
+  analyses the backlog. Sessions stuck for more than 2 hours (for example after
+  a worker crash) are marked aborted.
+* **Pause** stops before the next video (the current one finishes). **Resume**
+  continues. **Stop** halts; **Start** begins again.
+
+## Requirements
+
+* Docker and Docker Compose, **or** Python 3.12, Node.js 22, PostgreSQL 16,
+  Redis 7 and `adb`.
+* An Anthropic API key, from the [Claude Console](https://platform.claude.com/).
+* A YouTube Data API v3 key: Google Cloud Console, then *APIs & Services*,
+  enable "YouTube Data API v3", then *Credentials*, then *API key*. Restrict
+  the key to that API. The default free quota is 10,000 units/day; a search
+  costs 100 units.
+* Optional: a DeviceFarm.io phone running Android 11 or later with the
+  **Automation add-on** (ADB) enabled.
+
+## Installation with Docker (recommended)
+
+```bash
+cd youtube-research-agent
+cp .env.example .env        # fill in ANTHROPIC_API_KEY, YOUTUBE_API_KEY,
+                            # DEVICE_ADB_ADDRESS (+ login command), POSTGRES_PASSWORD
+docker compose up -d --build
+```
+
+* Dashboard: http://localhost:3000
+* API docs (OpenAPI): http://localhost:8000/docs
+
+`migrate` runs `alembic upgrade head` before the API, worker and beat start.
+Logs: `docker compose logs -f worker`.
+
+## Local development
+
+```bash
+# Backend
+cd backend
+python3.12 -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+export DATABASE_URL=postgresql+psycopg://research:research@localhost:5432/research
+export REDIS_URL=redis://localhost:6379/0
+alembic upgrade head
+uvicorn app.main:app --reload                                    # API on :8000
+celery -A app.worker.celery_app worker --loglevel=info --concurrency=1
+celery -A app.worker.celery_app beat --loglevel=info
+
+# Dashboard
+cd ../dashboard
+npm install
+BACKEND_URL=http://localhost:8000 npm run dev                    # on :3000
+```
+
+All backend settings are environment variables; see `.env.example` and
+`backend/app/config.py`.
+
+## Tests
+
+The tests need a PostgreSQL database (default
+`postgresql+psycopg://research:research@localhost:5432/research_test`; override
+with `TEST_DATABASE_URL`). They run the migrations themselves.
+
+```bash
+cd backend && pytest -q
+cd dashboard && npx tsc --noEmit && npm run build
+```
+
+They cover the full workflow through the HTTP API, de-duplication, query
+rotation, triage, device watching and failure fallback, scheduler hours, limits
+and day rollover, pause/stop mid-session, Claude outage and retry, YouTube quota
+exhaustion, niche change, extra samples, draft review, daily reports, API token
+auth, the YouTube client, the ADB controller, and the Claude request shape.
+
+## Using it
+
+1. **New campaign**: paste a sample video URL, the niche, and optional keywords.
+   The sample is analysed straight away.
+2. **Start**: runs a session now, then on schedule. Watch the *Agent* card for
+   the live state.
+3. **Videos** tab: filter by decision, and click a video for scores, topics and
+   insights.
+4. **Comment drafts**: edit, approve or reject. Approving only marks the draft
+   approved; copy the text and post it yourself if you want to.
+5. **Settings**: operating hours and days, time zone, interval, daily limits,
+   watch window, comment drafts on or off.
+6. **Change niche** re-analyses the sample and regenerates search queries.
+   **Submit another sample** adds a new reference video, and its queries are
+   tried first.
+
+## Deployment
+
+* **Single host (VM)**: `docker compose up -d --build` on a VM that can reach
+  the DeviceFarm ADB endpoint. Ports are bound to `127.0.0.1`. Put a reverse
+  proxy with TLS and authentication (for example Caddy or nginx with basic auth
+  or SSO) in front of port 3000, and set `API_AUTH_TOKEN` so the API refuses
+  requests that don't come through the dashboard.
+* **Managed services**: point `DATABASE_URL` and `REDIS_URL` at managed
+  PostgreSQL and Redis, run `alembic upgrade head` once per release, then
+  deploy the `backend` image three times (API, `celery … worker
+  --concurrency=1`, `celery … beat`; run exactly **one** beat and **one**
+  worker) and the `dashboard` image with `BACKEND_URL` and `API_AUTH_TOKEN`.
+* Back up the PostgreSQL volume; it holds all research history.
+
+## Safety and compliance
+
+* Read-only YouTube Data API usage, authenticated with your API key; quota is
+  tracked per session and capped per day.
+* No automated engagement of any kind: no comment posting, likes,
+  subscriptions or recommendation manipulation. Device playback is bounded,
+  research-only and can be disabled.
+* No bypassing of device security or platform restrictions; the device is
+  driven only through the vendor-provided ADB access.
+* Secrets come only from environment variables; `.env` is git-ignored.
+* You are responsible for using YouTube and DeviceFarm.io within their terms.
+  In particular, review YouTube's Terms of Service and API Services Terms, and
+  avoid signed-in watching on the device (see docs/DEVICEFARM.md).

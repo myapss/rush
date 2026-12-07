@@ -1,0 +1,499 @@
+"use client";
+
+import { useEffect, useState } from "react";
+
+import {
+  api,
+  compact,
+  duration,
+  when,
+  type Activity,
+  type AgentSettings,
+  type DailyReport,
+  type Decision,
+  type Draft,
+  type ResearchSession,
+  type Video,
+} from "@/lib/api";
+
+function useData<T>(path: string, tick: number): [T | null, string | null, () => void] {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [local, setLocal] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    api<T>(path)
+      .then((d) => alive && (setData(d), setError(null)))
+      .catch((e: Error) => alive && setError(e.message));
+    return () => {
+      alive = false;
+    };
+  }, [path, tick, local]);
+  return [data, error, () => setLocal((n) => n + 1)];
+}
+
+const DECISION_LABEL: Record<Decision, string> = {
+  SAVE: "Save",
+  ANALYSE: "Analyse",
+  COMMENT_DRAFT: "Comment draft",
+  SKIP: "Skip",
+};
+
+function DecisionBadge({ d }: { d: Decision | null }) {
+  if (!d) return <span className="badge">pending</span>;
+  return <span className={`badge d-${d.toLowerCase()}`}>{DECISION_LABEL[d]}</span>;
+}
+
+// --------------------------------------------------------------------------
+export function VideosPanel({ campaignId, tick }: { campaignId: number; tick: number }) {
+  const [filter, setFilter] = useState<string>("");
+  const [open, setOpen] = useState<number | null>(null);
+  const qs = filter
+    ? filter.startsWith("status:")
+      ? `?status=${filter.slice(7)}`
+      : `?decision=${filter}`
+    : "";
+  const [videos, error] = useData<Video[]>(`/campaigns/${campaignId}/videos${qs}${qs ? "&" : "?"}limit=100`, tick);
+
+  return (
+    <div>
+      <div className="filters">
+        {[
+          ["", "All"],
+          ["SAVE", "Saved"],
+          ["ANALYSE", "Analyse"],
+          ["COMMENT_DRAFT", "Comment draft"],
+          ["SKIP", "Skipped"],
+          ["status:selected", "Queued for analysis"],
+          ["status:discovered", "Awaiting triage"],
+          ["status:error", "Errors"],
+        ].map(([value, label]) => (
+          <button key={value} className={filter === value ? "chip active" : "chip"} onClick={() => setFilter(value)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {error && <p className="error-text">{error}</p>}
+      {videos && videos.length === 0 && <p className="muted">No videos yet.</p>}
+      <ul className="videos">
+        {videos?.map((v) => {
+          const a = v.latest_analysis;
+          return (
+            <li key={v.id} className="video">
+              <div className="video-head" onClick={() => setOpen(open === v.id ? null : v.id)}>
+                {v.thumbnail_url ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={v.thumbnail_url} alt="" width={120} height={68} loading="lazy" />
+                ) : (
+                  <div className="thumb-placeholder" />
+                )}
+                <div className="video-main">
+                  <a href={v.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
+                    {v.title}
+                  </a>
+                  <div className="small muted">
+                    {v.channel_title} · {when(v.published_at)} · {duration(v.duration_seconds)} · {compact(v.view_count)} views ·{" "}
+                    {compact(v.like_count)} likes · {compact(v.comment_count)} comments
+                  </div>
+                  <div className="small">
+                    {v.relevance_score != null && <>Relevance {Math.round(v.relevance_score)}/100 · </>}
+                    {a ? a.explanation.slice(0, 220) : (v.triage_reason ?? v.error ?? "Not analysed yet")}
+                  </div>
+                </div>
+                <div className="video-side">
+                  <DecisionBadge d={v.decision} />
+                  {a?.watched_on_device && <span className="small muted">watched {a.watch_seconds}s</span>}
+                </div>
+              </div>
+              {open === v.id && a && (
+                <div className="video-detail">
+                  {a.stage === "full" && (
+                    <div className="scores small">
+                      <span>Relevance {a.relevance_score ?? "—"}/10</span>
+                      <span>Quality {a.quality_score ?? "—"}/10</span>
+                      <span>Similarity {a.similarity_score ?? "—"}/10</span>
+                      <span>Audience interest {a.audience_interest_score ?? "—"}/10</span>
+                      <span>Novelty {a.novelty_score ?? "—"}/10</span>
+                      <span>{a.offers_something_new ? "Offers something new" : "Mostly familiar"}</span>
+                    </div>
+                  )}
+                  <p>{a.explanation}</p>
+                  {a.summary && <p className="muted">{a.summary}</p>}
+                  <Lists a={[["Key topics", a.key_topics], ["Discussion points", a.discussion_points], ["Insights", a.insights]]} />
+                  {a.watch_notes && <p className="small muted">Playback notes ({a.frames_analysed} frames): {a.watch_notes}</p>}
+                  <p className="small muted">Found via “{v.search_query}” · discovered {when(v.discovered_at)}</p>
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function Lists({ a }: { a: [string, string[]][] }) {
+  return (
+    <div className="lists">
+      {a
+        .filter(([, items]) => items.length > 0)
+        .map(([title, items]) => (
+          <div key={title}>
+            <h4>{title}</h4>
+            <ul className="small">
+              {items.map((x, i) => (
+                <li key={i}>{x}</li>
+              ))}
+            </ul>
+          </div>
+        ))}
+    </div>
+  );
+}
+
+// --------------------------------------------------------------------------
+export function DraftsPanel({ campaignId, tick, onChange }: { campaignId: number; tick: number; onChange: () => void }) {
+  const [status, setStatus] = useState<"pending" | "approved" | "rejected">("pending");
+  const [drafts, error, reload] = useData<Draft[]>(`/campaigns/${campaignId}/drafts?status=${status}`, tick);
+  return (
+    <div>
+      <p className="small muted">
+        Drafts are suggestions for you to review. Nothing is posted automatically — approving a draft only marks it as
+        approved so you can post it yourself on YouTube if you choose.
+      </p>
+      <div className="filters">
+        {(["pending", "approved", "rejected"] as const).map((s) => (
+          <button key={s} className={status === s ? "chip active" : "chip"} onClick={() => setStatus(s)}>
+            {s}
+          </button>
+        ))}
+      </div>
+      {error && <p className="error-text">{error}</p>}
+      {drafts && drafts.length === 0 && <p className="muted">No {status} drafts.</p>}
+      {drafts?.map((d) => (
+        <DraftItem
+          key={d.id}
+          draft={d}
+          onDone={() => {
+            reload();
+            onChange();
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+function DraftItem({ draft, onDone }: { draft: Draft; onDone: () => void }) {
+  const [text, setText] = useState(draft.text);
+  const [err, setErr] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const review = async (action: "approve" | "reject" | "save") => {
+    try {
+      if (action === "save") await api(`/drafts/${draft.id}`, { method: "PATCH", body: { text } });
+      else await api(`/drafts/${draft.id}/${action}`, { method: "POST", body: { text } });
+      onDone();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  return (
+    <div className="draft">
+      <div className="small">
+        <a href={draft.video_url ?? "#"} target="_blank" rel="noreferrer">
+          {draft.video_title}
+        </a>{" "}
+        · {when(draft.created_at)}
+      </div>
+      {draft.status === "pending" ? (
+        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} aria-label="Draft text" />
+      ) : (
+        <blockquote>{draft.text}</blockquote>
+      )}
+      {draft.rationale && <p className="small muted">Why: {draft.rationale}</p>}
+      {err && <p className="error-text">{err}</p>}
+      <div className="buttons">
+        {draft.status === "pending" && (
+          <>
+            <button onClick={() => review("approve")}>Approve</button>
+            <button className="secondary" onClick={() => review("save")} disabled={text === draft.text}>
+              Save edit
+            </button>
+            <button className="danger" onClick={() => review("reject")}>
+              Reject
+            </button>
+          </>
+        )}
+        {draft.status === "approved" && (
+          <button
+            className="secondary"
+            onClick={async () => {
+              await navigator.clipboard.writeText(draft.text);
+              setCopied(true);
+            }}
+          >
+            {copied ? "Copied" : "Copy text"}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// --------------------------------------------------------------------------
+export function HistoryPanel({ campaignId, tick }: { campaignId: number; tick: number }) {
+  const [sessions, error] = useData<ResearchSession[]>(`/campaigns/${campaignId}/sessions?limit=100`, tick);
+  return (
+    <div className="table-wrap">
+      {error && <p className="error-text">{error}</p>}
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Started</th>
+            <th>Status</th>
+            <th className="num">Discovered</th>
+            <th className="num">Analysed</th>
+            <th className="num">Watched</th>
+            <th className="num">Saved</th>
+            <th className="num">Skipped</th>
+            <th className="num">Drafts</th>
+            <th className="num">YT units</th>
+            <th>Queries / notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          {sessions?.map((s) => (
+            <tr key={s.id}>
+              <td>{s.id}</td>
+              <td>
+                {when(s.started_at)}
+                <div className="small muted">{s.trigger}</div>
+              </td>
+              <td>
+                <span className={`badge s-${s.status}`}>{s.status}</span>
+              </td>
+              <td className="num">{s.videos_discovered}</td>
+              <td className="num">{s.videos_analysed}</td>
+              <td className="num">{s.videos_watched}</td>
+              <td className="num">{s.videos_saved}</td>
+              <td className="num">{s.videos_skipped}</td>
+              <td className="num">{s.drafts_created}</td>
+              <td className="num">{s.youtube_quota_units}</td>
+              <td className="small">
+                {s.queries_used.join(" · ")}
+                {s.error && <div className="error-text">{s.error}</div>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {sessions && sessions.length === 0 && <p className="muted">No research sessions yet.</p>}
+    </div>
+  );
+}
+
+// --------------------------------------------------------------------------
+export function ReportsPanel({ campaignId, tick }: { campaignId: number; tick: number }) {
+  const [reports, error] = useData<DailyReport[]>(`/campaigns/${campaignId}/reports/daily?days=14`, tick);
+  return (
+    <div className="table-wrap">
+      {error && <p className="error-text">{error}</p>}
+      <table>
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th className="num">Sessions</th>
+            <th className="num">Discovered</th>
+            <th className="num">Analysed</th>
+            <th className="num">Watched</th>
+            <th className="num">Saved</th>
+            <th className="num">Analyse</th>
+            <th className="num">Drafts</th>
+            <th className="num">Skipped</th>
+            <th className="num">YT units</th>
+            <th className="num">Claude tokens (in / out)</th>
+            <th>Top saved</th>
+          </tr>
+        </thead>
+        <tbody>
+          {reports?.map((r) => (
+            <tr key={r.date}>
+              <td>{r.date}</td>
+              <td className="num">
+                {r.sessions}
+                {r.failed_sessions > 0 && <span className="error-text"> ({r.failed_sessions} failed)</span>}
+              </td>
+              <td className="num">{r.discovered}</td>
+              <td className="num">{r.analysed}</td>
+              <td className="num">{r.watched}</td>
+              <td className="num">{r.saved}</td>
+              <td className="num">{r.analyse}</td>
+              <td className="num">{r.comment_drafts}</td>
+              <td className="num">{r.skipped}</td>
+              <td className="num">{compact(r.youtube_quota_units)}</td>
+              <td className="num">
+                {compact(r.claude_input_tokens)} / {compact(r.claude_output_tokens)}
+              </td>
+              <td className="small">
+                {r.top_saved.map((t) => (
+                  <div key={t.id}>
+                    <a href={t.url} target="_blank" rel="noreferrer">
+                      {t.title}
+                    </a>
+                  </div>
+                ))}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// --------------------------------------------------------------------------
+export function ActivityPanel({ campaignId, tick }: { campaignId: number; tick: number }) {
+  const [level, setLevel] = useState("");
+  const [items, error] = useData<Activity[]>(
+    `/campaigns/${campaignId}/activity?limit=200${level ? `&level=${level}` : ""}`,
+    tick,
+  );
+  return (
+    <div>
+      <div className="filters">
+        {[
+          ["", "All"],
+          ["warning", "Warnings"],
+          ["error", "Errors"],
+        ].map(([v, l]) => (
+          <button key={v} className={level === v ? "chip active" : "chip"} onClick={() => setLevel(v)}>
+            {l}
+          </button>
+        ))}
+      </div>
+      {error && <p className="error-text">{error}</p>}
+      <ul className="log">
+        {items?.map((a) => (
+          <li key={a.id} className={`log-${a.level}`}>
+            <span className="small muted">{when(a.created_at)}</span>{" "}
+            <span className="badge">{a.event}</span> {a.message}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+// --------------------------------------------------------------------------
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+type NumKey = {
+  [K in keyof AgentSettings]: AgentSettings[K] extends number ? K : never;
+}[keyof AgentSettings];
+
+const NUMBER_FIELDS: [NumKey, string][] = [
+  ["operating_start_hour", "Operating hours start (0-23)"],
+  ["operating_end_hour", "Operating hours end (0-23)"],
+  ["session_interval_minutes", "Minutes between sessions"],
+  ["daily_session_limit", "Daily session limit"],
+  ["daily_discovery_limit", "Daily discovery limit (videos)"],
+  ["daily_analysis_limit", "Daily analysis limit (videos)"],
+  ["daily_watch_limit", "Daily device-watch limit (videos)"],
+  ["daily_youtube_quota_units", "Daily YouTube quota budget (units)"],
+  ["queries_per_session", "Search queries per session"],
+  ["results_per_query", "Results per query"],
+  ["analyses_per_session", "Analyses per session"],
+  ["min_relevance_to_analyse", "Minimum relevance to analyse (0-100)"],
+  ["watch_seconds_per_video", "Watch window per video (seconds)"],
+  ["frames_per_video", "Screenshots per video"],
+  ["max_video_minutes_to_watch", "Only watch videos shorter than (minutes)"],
+];
+
+export function SettingsPanel({
+  campaignId,
+  settings,
+  onSaved,
+}: {
+  campaignId: number;
+  settings: AgentSettings;
+  onSaved: () => void;
+}) {
+  const [form, setForm] = useState<AgentSettings>(settings);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <form
+      className="settings"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setErr(null);
+        try {
+          await api(`/campaigns/${campaignId}/settings`, { method: "PUT", body: form });
+          setMsg("Saved");
+          onSaved();
+        } catch (e2) {
+          setErr((e2 as Error).message);
+        }
+      }}
+    >
+      <label>
+        Time zone (IANA, e.g. Europe/London)
+        <input value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} />
+      </label>
+      <fieldset>
+        <legend>Operating days</legend>
+        {DAYS.map((d, i) => (
+          <label key={d} className="check">
+            <input
+              type="checkbox"
+              checked={form.operating_days.includes(i)}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  operating_days: e.target.checked
+                    ? [...form.operating_days, i].sort()
+                    : form.operating_days.filter((x) => x !== i),
+                })
+              }
+            />
+            {d}
+          </label>
+        ))}
+      </fieldset>
+      <div className="settings-grid">
+        {NUMBER_FIELDS.map(([key, label]) => (
+          <label key={key}>
+            {label}
+            <input
+              type="number"
+              value={form[key]}
+              onChange={(e) => setForm({ ...form, [key]: Number(e.target.value) })}
+            />
+          </label>
+        ))}
+      </div>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={form.watch_enabled}
+          onChange={(e) => setForm({ ...form, watch_enabled: e.target.checked })}
+        />
+        Watch selected videos on the DeviceFarm phone (bounded research window, then playback is stopped)
+      </label>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={form.comment_drafts_enabled}
+          onChange={(e) => setForm({ ...form, comment_drafts_enabled: e.target.checked })}
+        />
+        Generate comment drafts for human review (never posted automatically)
+      </label>
+      {err && <p className="error-text">{err}</p>}
+      <div className="buttons">
+        <button type="submit">Save settings</button>
+        {msg && <span className="small muted">{msg}</span>}
+      </div>
+    </form>
+  );
+}

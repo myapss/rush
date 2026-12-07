@@ -1,0 +1,61 @@
+"""Application configuration, loaded from environment variables (never hard-coded)."""
+
+from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    # --- Infrastructure -------------------------------------------------
+    database_url: str = "postgresql+psycopg://research:research@localhost:5432/research"
+    redis_url: str = "redis://localhost:6379/0"
+
+    # --- API / dashboard ------------------------------------------------
+    # Optional bearer token. When set, every API request must send
+    # "Authorization: Bearer <token>". The dashboard proxy adds it server-side.
+    api_auth_token: str | None = None
+    cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
+    default_user_email: str = "owner@localhost"
+    default_user_name: str = "Owner"
+
+    # --- Claude ---------------------------------------------------------
+    # The SDK also reads ANTHROPIC_API_KEY on its own; it is listed here so
+    # the status endpoint can report whether it is configured.
+    anthropic_api_key: str | None = None
+    claude_model: str = "claude-opus-5-5"
+    # low | medium | high | xhigh | max
+    claude_effort: str = "medium"
+    # Server-side refusal fallback (beta). Disable for platforms without it.
+    claude_server_fallbacks: bool = True
+
+    # --- YouTube Data API v3 -------------------------------------------
+    youtube_api_key: str | None = None
+    youtube_daily_quota_units: int = 10_000
+    youtube_region_code: str | None = None
+    youtube_relevance_language: str | None = None
+    # none | youtube_transcript_api (unofficial, see docs/DEVICEFARM.md)
+    transcript_provider: str = "none"
+
+    # --- DeviceFarm.io device (ADB, from the Automation add-on) ---------
+    # host:port shown in the DeviceFarm dashboard after enabling ADB.
+    device_adb_address: str | None = None
+    device_name: str = "DeviceFarm Android phone"
+    adb_path: str = "adb"
+    # Optional one-line command DeviceFarm shows to authorise the ADB session.
+    # It is split with shlex and run (no shell) after `adb connect`.
+    device_adb_login_command: str | None = None
+    # Android package used for playback. Empty string -> let Android choose.
+    device_youtube_package: str = "com.google.android.youtube"
+    device_command_timeout_s: int = 30
+
+    # --- Scheduler ------------------------------------------------------
+    scheduler_tick_seconds: int = 60
+    session_stale_after_minutes: int = 120
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

@@ -1,0 +1,354 @@
+"""End-to-end workflow through the HTTP API, on real PostgreSQL, with fake external services."""
+
+from sqlalchemy import func, select
+
+from app.agent.scheduler import campaigns_due
+from app.db import session_factory
+from app.models import (
+    AgentState,
+    Campaign,
+    CommentDraft,
+    DiscoveredVideo,
+    ResearchSession,
+    VideoAnalysis,
+)
+
+SAMPLE_URL = "https://www.youtube.com/watch?v=SAMPLE00001"
+
+
+def create(client, **kw):
+    body = {"niche": "sourdough baking", "keywords": ["levain"], "sample_url": SAMPLE_URL, **kw}
+    r = client.post("/api/campaigns", json=body)
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def test_create_campaign_analyses_sample(client, fakes):
+    cid = create(client)
+    data = client.get(f"/api/campaigns/{cid}").json()
+    assert data["active_sample"]["status"] == "analysed"
+    assert data["active_sample"]["title"] == "How to start sourdough baking at home"
+    assert data["campaign"]["niche_profile"]["detected_niche"] == "Home sourdough baking"
+    # Generated queries first, then the user's keywords
+    assert data["campaign"]["search_queries"][:3] == ["sourdough starter tips", "sourdough shaping", "levain schedule"]
+    assert "levain" in data["campaign"]["search_queries"]
+    assert data["campaign"]["status"] == "idle"
+
+
+def test_invalid_sample_url_rejected(client):
+    r = client.post("/api/campaigns", json={"niche": "x y", "sample_url": "https://example.com/nothing"})
+    assert r.status_code == 422
+
+
+def test_full_session_discovers_watches_and_decides(client, fakes, dispatcher):
+    cid = create(client)
+    r = client.post(f"/api/campaigns/{cid}/start")
+    assert r.status_code == 200
+    assert dispatcher.sessions == [(cid, "manual")]
+
+    sessions = client.get(f"/api/campaigns/{cid}/sessions").json()
+    assert len(sessions) == 1
+    s = sessions[0]
+    assert s["status"] == "completed", s
+    # 2 queries x 5 results
+    assert s["videos_discovered"] == 10
+    assert s["youtube_quota_units"] == 2 * 100 + 2
+    assert s["videos_analysed"] == 6  # analyses_per_session default
+    assert s["videos_watched"] == 6
+    assert s["claude_input_tokens"] > 0
+
+    # Off-topic results were skipped at triage, with an explanation
+    skipped = client.get(f"/api/campaigns/{cid}/videos", params={"decision": "SKIP"}).json()
+    triage_skips = [v for v in skipped if v["latest_analysis"]["stage"] == "triage"]
+    assert triage_skips and all("gossip" in v["title"].lower() for v in triage_skips)
+    assert all("Skipped at triage" in v["latest_analysis"]["explanation"] for v in triage_skips)
+
+    # Full analyses: scores clamped, frames recorded, device used only for research actions
+    with session_factory()() as db:
+        full = db.scalars(select(VideoAnalysis).where(VideoAnalysis.stage == "full")).all()
+        assert len(full) == 6
+        assert all(a.relevance_score == 10 for a in full)
+        assert all(a.watched_on_device and a.frames_analysed == 4 for a in full)
+    assert all(n == 4 for _, n in fakes["brain"].evaluated)
+    actions = {entry.split(" ")[0] for entry in fakes["device"].log}
+    assert actions <= {"open", "screenshot", "stop", "connect"}
+    assert fakes["device"].log.count("stop") == 6
+
+    data = client.get(f"/api/campaigns/{cid}").json()
+    st = data["stats"]
+    assert st["discovered"] == 10
+    assert st["analysed"] == 6
+    assert st["saved"] >= 1 and st["comment_draft"] >= 1
+    assert st["drafts_pending"] == st["comment_draft"]
+    assert data["today"]["analysed"] == 6 and data["today"]["watched"] == 6
+
+    drafts = client.get(f"/api/campaigns/{cid}/drafts").json()
+    assert drafts and drafts[0]["status"] == "pending"
+    assert drafts[0]["video_url"].startswith("https://www.youtube.com/watch?v=")
+
+
+def test_second_session_avoids_duplicates_and_rotates_queries(client, fakes, agent, clock):
+    cid = create(client)
+    client.post(f"/api/campaigns/{cid}/start")
+    first_queries = [q for q, _ in fakes["youtube"].searches]
+    clock.advance(minutes=61)
+    agent.run_session(cid)
+    clock.advance(minutes=61)
+    agent.run_session(cid)
+    queries = [q for q, _ in fakes["youtube"].searches]
+    assert queries[:2] == first_queries
+    assert queries[2] != queries[0]  # rotation moves on to the next query
+    with session_factory()() as db:
+        total = db.scalar(select(func.count(DiscoveredVideo.id)))
+        distinct = db.scalar(select(func.count(func.distinct(DiscoveredVideo.youtube_video_id))))
+        assert total == distinct
+        # Each video is evaluated at most once
+        per_video = db.execute(
+            select(VideoAnalysis.video_id, func.count()).group_by(VideoAnalysis.video_id)
+        ).all()
+        assert all(n == 1 for _, n in per_video)
+    evaluated = [v for v, _ in fakes["brain"].evaluated]
+    assert len(evaluated) == len(set(evaluated))
+
+
+def test_repeated_query_returns_no_new_videos(client, fakes, agent, clock):
+    cid = create(client)
+    with session_factory()() as db:
+        c = db.get(Campaign, cid)
+        c.search_queries = ["only one query"]
+        db.commit()
+    client.post(f"/api/campaigns/{cid}/start")
+    clock.advance(minutes=61)
+    agent.run_session(cid)
+    with session_factory()() as db:
+        sessions = db.scalars(select(ResearchSession).order_by(ResearchSession.id)).all()
+        assert sessions[0].videos_discovered == 5
+        assert sessions[1].videos_discovered == 0
+
+
+def test_pause_resume_stop_transitions(client, dispatcher):
+    dispatcher.run_sessions_inline = False
+    cid = create(client)
+    assert client.post(f"/api/campaigns/{cid}/pause").status_code == 409
+    assert client.post(f"/api/campaigns/{cid}/start").json()["status"] == "running"
+    assert client.post(f"/api/campaigns/{cid}/pause").json()["status"] == "paused"
+    assert client.post(f"/api/campaigns/{cid}/resume").json()["status"] == "running"
+    assert client.post(f"/api/campaigns/{cid}/stop").json()["status"] == "stopped"
+    assert client.post(f"/api/campaigns/{cid}/resume").status_code == 409
+    assert client.post(f"/api/campaigns/{cid}/start").json()["status"] == "running"
+    log = client.get(f"/api/campaigns/{cid}/activity").json()
+    events = [e["event"] for e in log]
+    assert {"agent_start", "agent_pause", "agent_resume", "agent_stop"} <= set(events)
+
+
+def test_paused_campaign_aborts_session_midway(client, fakes, agent, dispatcher):
+    dispatcher.run_sessions_inline = False
+    cid = create(client)
+    client.post(f"/api/campaigns/{cid}/start")
+
+    original = fakes["brain"].evaluate
+
+    def evaluate_then_pause(*a, **kw):
+        result = original(*a, **kw)
+        with session_factory()() as db:
+            c = db.get(Campaign, cid)
+            from app.models import CampaignStatus
+
+            c.status = CampaignStatus.PAUSED
+            db.commit()
+        return result
+
+    fakes["brain"].evaluate = evaluate_then_pause
+    sid = agent.run_session(cid)
+    with session_factory()() as db:
+        s = db.get(ResearchSession, sid)
+        assert s.status.value == "aborted"
+        assert s.videos_analysed == 1
+
+
+def test_only_one_campaign_runs_on_the_device(client, dispatcher):
+    dispatcher.run_sessions_inline = False
+    a = create(client)
+    b = create(client, niche="cast iron cooking")
+    client.post(f"/api/campaigns/{a}/start")
+    client.post(f"/api/campaigns/{b}/start")
+    assert client.get(f"/api/campaigns/{a}").json()["campaign"]["status"] == "paused"
+    assert client.post(f"/api/campaigns/{a}/resume").status_code == 409
+
+
+def test_scheduler_respects_interval_hours_and_daily_limits(client, agent, clock, dispatcher):
+    dispatcher.run_sessions_inline = False
+    cid = create(client)
+    client.post(f"/api/campaigns/{cid}/start")
+    with session_factory()() as db:
+        assert campaigns_due(db, clock()) == [cid]
+        db.commit()
+    agent.run_session(cid)
+    with session_factory()() as db:
+        assert campaigns_due(db, clock()) == []  # interval not elapsed
+        db.commit()
+        assert db.get(Campaign, cid).agent_state == AgentState.WAITING
+
+    clock.advance(minutes=61)
+    with session_factory()() as db:
+        assert campaigns_due(db, clock()) == [cid]
+        db.commit()
+
+    # Outside operating hours (23:00 UTC)
+    clock.t = clock.t.replace(hour=23)
+    with session_factory()() as db:
+        assert campaigns_due(db, clock()) == []
+        db.commit()
+        assert db.get(Campaign, cid).agent_state == AgentState.OUTSIDE_HOURS
+
+    # Daily limit: with analysis limit 6, the one session already used it up
+    clock.t = clock.t.replace(hour=12)
+    client.put(f"/api/campaigns/{cid}/settings", json={"daily_analysis_limit": 6})
+    with session_factory()() as db:
+        assert campaigns_due(db, clock()) == []
+        db.commit()
+        c = db.get(Campaign, cid)
+        assert c.agent_state == AgentState.DAILY_LIMIT
+        assert "analysis limit" in c.agent_state_detail
+
+    # Next day the limits reset and the agent resumes on schedule
+    clock.advance(days=1)
+    clock.t = clock.t.replace(hour=9)
+    with session_factory()() as db:
+        assert campaigns_due(db, clock()) == [cid]
+        db.commit()
+
+
+def test_claude_outage_fails_session_and_schedules_retry(client, fakes, agent, clock, dispatcher):
+    dispatcher.run_sessions_inline = False
+    cid = create(client)
+    client.post(f"/api/campaigns/{cid}/start")
+    fakes["brain"].unavailable = True
+    sid = agent.run_session(cid)
+    with session_factory()() as db:
+        s = db.get(ResearchSession, sid)
+        assert s.status.value == "failed" and "simulated outage" in s.error
+        c = db.get(Campaign, cid)
+        assert c.agent_state == AgentState.ERROR
+    # Retries after ~5 minutes rather than the full interval
+    fakes["brain"].unavailable = False
+    clock.advance(minutes=4)
+    with session_factory()() as db:
+        assert campaigns_due(db, clock()) == []
+        db.commit()
+    clock.advance(minutes=2)
+    with session_factory()() as db:
+        assert campaigns_due(db, clock()) == [cid]
+        db.commit()
+    agent.run_session(cid)
+    with session_factory()() as db:
+        assert db.get(Campaign, cid).agent_state == AgentState.WAITING
+
+
+def test_device_failure_falls_back_to_metadata_analysis(client, fakes, agent, dispatcher):
+    dispatcher.run_sessions_inline = False
+    fakes["device"].fail_open = True
+    cid = create(client)
+    client.post(f"/api/campaigns/{cid}/start")
+    sid = agent.run_session(cid)
+    with session_factory()() as db:
+        s = db.get(ResearchSession, sid)
+        assert s.status.value == "completed"
+        assert s.videos_analysed == 6 and s.videos_watched == 0
+    device = client.get("/api/device").json()
+    assert device["status"] == "error"
+    assert "simulated playback failure" in device["last_error"]
+
+
+def test_watch_disabled_and_drafts_disabled(client, fakes, agent, dispatcher):
+    dispatcher.run_sessions_inline = False
+    cid = create(client)
+    client.put(f"/api/campaigns/{cid}/settings",
+               json={"watch_enabled": False, "comment_drafts_enabled": False})
+    client.post(f"/api/campaigns/{cid}/start")
+    agent.run_session(cid)
+    assert fakes["device"].log == []
+    with session_factory()() as db:
+        assert db.scalar(select(func.count(CommentDraft.id))) == 0
+
+
+def test_youtube_quota_exhausted_still_analyses_backlog(client, fakes, agent, clock, dispatcher):
+    dispatcher.run_sessions_inline = False
+    cid = create(client)
+    client.put(f"/api/campaigns/{cid}/settings", json={"analyses_per_session": 2})
+    client.post(f"/api/campaigns/{cid}/start")
+    agent.run_session(cid)
+    fakes["youtube"].quota_exceeded = True
+    clock.advance(minutes=61)
+    sid = agent.run_session(cid)
+    with session_factory()() as db:
+        s = db.get(ResearchSession, sid)
+        assert s.status.value == "completed"
+        assert s.videos_discovered == 0 and s.videos_analysed == 2
+
+
+def test_change_niche_regenerates_queries(client, fakes):
+    cid = create(client)
+    r = client.patch(f"/api/campaigns/{cid}", json={"niche": "gluten-free baking", "keywords": ["rice flour"]})
+    assert r.status_code == 200
+    c = client.get(f"/api/campaigns/{cid}").json()["campaign"]
+    assert c["niche"] == "gluten-free baking"
+    assert "rice flour" in c["search_queries"]
+
+
+def test_submit_another_sample(client, fakes):
+    cid = create(client)
+    fakes["youtube"].add("SECOND00002", "Shaping a batard step by step")
+    r = client.post(f"/api/campaigns/{cid}/samples", json={"url": "https://youtu.be/SECOND00002"})
+    assert r.status_code == 201
+    assert r.json()["status"] in ("pending", "analysed")
+    data = client.get(f"/api/campaigns/{cid}").json()
+    assert data["active_sample"]["youtube_video_id"] == "SECOND00002"
+    assert data["active_sample"]["status"] == "analysed"
+    assert len(client.get(f"/api/campaigns/{cid}/samples").json()) == 2
+
+
+def test_comment_draft_review(client):
+    cid = create(client)
+    client.post(f"/api/campaigns/{cid}/start")
+    drafts = client.get(f"/api/campaigns/{cid}/drafts").json()
+    d = drafts[0]
+    r = client.patch(f"/api/drafts/{d['id']}", json={"text": "Edited by a human"})
+    assert r.json()["text"] == "Edited by a human" and r.json()["status"] == "pending"
+    r = client.post(f"/api/drafts/{d['id']}/approve", json={"note": "will post myself"})
+    assert r.json()["status"] == "approved" and r.json()["reviewed_at"]
+    assert client.get(f"/api/campaigns/{cid}/drafts").json() == drafts[1:]
+    approved = client.get(f"/api/campaigns/{cid}/drafts", params={"status": "approved"}).json()
+    assert [x["id"] for x in approved] == [d["id"]]
+    assert client.patch(f"/api/drafts/{d['id']}", json={"text": "   "}).status_code == 422
+
+
+def test_daily_report_and_history(client):
+    cid = create(client)
+    client.post(f"/api/campaigns/{cid}/start")
+    reports = client.get(f"/api/campaigns/{cid}/reports/daily", params={"days": 3}).json()
+    assert len(reports) == 3
+    today = reports[0]
+    assert today["date"] == "2026-12-02"
+    assert today["sessions"] == 1 and today["discovered"] == 10
+    assert today["analysed"] == 6 and today["watched"] == 6
+    assert today["youtube_quota_units"] == 202
+    assert reports[1]["sessions"] == 0
+    video = client.get(f"/api/videos/{today['top_saved'][0]['id']}").json() if today["top_saved"] else None
+    if video:
+        assert video["analyses"][0]["decision"] == "SAVE"
+
+
+def test_status_endpoint_reports_safety(client):
+    s = client.get("/api/status").json()
+    assert s["safety"]["auto_engagement"] is False
+    assert s["integrations"]["device_configured"] is True
+
+
+def test_api_token_required_when_configured(client, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "api_auth_token", "secret")
+    assert client.get("/api/campaigns").status_code == 401
+    assert client.get("/api/campaigns", headers={"Authorization": "Bearer secret"}).status_code == 200
+    assert client.get("/healthz").status_code == 200
