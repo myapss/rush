@@ -111,6 +111,7 @@ class VideoForReview:
     like_count: int | None
     comment_count: int | None
     transcript: str | None = None
+    app_search_rank: int | None = None  # position in the YouTube app's search results
 
 
 class ResearchBrain(Protocol):
@@ -170,6 +171,8 @@ def _video_block(v: VideoForReview) -> str:
         "tags": v.tags[:25],
         "description": (v.description or "")[:3000],
     }
+    if v.app_search_rank:
+        data["rank_in_youtube_app_search"] = v.app_search_rank
     text = json.dumps(data, ensure_ascii=False, indent=1)
     if v.transcript:
         text += f"\n\nTranscript excerpt (may be auto-generated):\n{v.transcript[:15000]}"
@@ -276,6 +279,7 @@ class ClaudeResearchBrain:
                     "duration_seconds": v.duration_seconds,
                     "views": v.view_count,
                     "description": (v.description or "")[:400],
+                    **({"rank_in_youtube_app_search": v.app_search_rank} if v.app_search_rank else {}),
                 },
                 ensure_ascii=False,
             )

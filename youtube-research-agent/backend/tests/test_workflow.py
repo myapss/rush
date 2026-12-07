@@ -99,6 +99,50 @@ def test_navigation_can_be_disabled(client, fakes, dispatcher):
     assert fakes["device"].log.count("stop") == 6
 
 
+def test_in_app_search_ranks_results_and_full_video_watch(client, fakes, dispatcher):
+    device = fakes["device"]
+    device.app_results = lambda q: [f"{q} part 2", "Only in the app", f"{q} part 1"]
+    cid = create(client)
+    r = client.put(f"/api/campaigns/{cid}/settings", json={
+        "device_search_enabled": True, "watch_full_video": True, "analyses_per_session": 2,
+        "device_read_transcript": False,
+    })
+    assert r.status_code == 200 and r.json()["device_search_enabled"] and r.json()["watch_full_video"]
+    client.post(f"/api/campaigns/{cid}/start")
+
+    typed = [e for e in device.log if e.startswith("type ")]
+    assert typed == ["type sourdough starter tips", "type sourdough shaping"]
+    # Only the search box and safe navigation were touched
+    taps = {e for e in device.log if e.startswith("tap")}
+    assert taps <= {"tap Search com.google.android.youtube:id/menu_item_1", "tap ...more"}
+
+    videos = client.get(f"/api/campaigns/{cid}/videos").json()
+    ranked = {v["title"]: v["app_search_rank"] for v in videos if v["app_search_rank"]}
+    assert ranked == {
+        "sourdough starter tips part 2": 1, "sourdough starter tips part 1": 3,
+        "sourdough shaping part 2": 1, "sourdough shaping part 1": 3,
+    }
+    events = client.get(f"/api/campaigns/{cid}/activity").json()
+    app_events = [e for e in events if e["event"] == "app_search"]
+    assert len(app_events) == 2 and app_events[0]["data"]["only_in_app"] == ["Only in the app"]
+
+    # Full-video watching: 600 s videos are watched to 5 s before the end
+    watched = [e for e in events if e["event"] == "watched"]
+    assert len(watched) == 2 and all("~595s" in e["message"] for e in watched)
+
+
+def test_full_video_watch_respects_session_time_budget(client, fakes, dispatcher, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "session_stale_after_minutes", 30)  # 10-minute watch budget
+    cid = create(client)
+    client.put(f"/api/campaigns/{cid}/settings", json={"watch_full_video": True, "analyses_per_session": 3})
+    client.post(f"/api/campaigns/{cid}/start")
+    s = client.get(f"/api/campaigns/{cid}/sessions").json()[0]
+    assert s["status"] == "completed"
+    assert s["videos_analysed"] == 3 and s["videos_watched"] == 1  # one 600 s video fits, then metadata only
+
+
 def test_second_session_avoids_duplicates_and_rotates_queries(client, fakes, agent, clock):
     cid = create(client)
     client.post(f"/api/campaigns/{cid}/start")

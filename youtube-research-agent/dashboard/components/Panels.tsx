@@ -121,7 +121,11 @@ export function VideosPanel({ campaignId, tick }: { campaignId: number; tick: nu
                   {a.summary && <p className="muted">{a.summary}</p>}
                   <Lists a={[["Key topics", a.key_topics], ["Discussion points", a.discussion_points], ["Insights", a.insights]]} />
                   {a.watch_notes && <p className="small muted">Playback notes ({a.frames_analysed} frames): {a.watch_notes}</p>}
-                  <p className="small muted">Found via “{v.search_query}” · discovered {when(v.discovered_at)}</p>
+                  <p className="small muted">
+                    Found via “{v.search_query}”
+                    {v.app_search_rank ? ` · #${v.app_search_rank} in YouTube app search` : ""} · discovered{" "}
+                    {when(v.discovered_at)}
+                  </p>
                 </div>
               )}
             </li>
@@ -480,6 +484,23 @@ export function SettingsPanel({
           onChange={(e) => setForm({ ...form, watch_enabled: e.target.checked })}
         />
         Watch selected videos on the DeviceFarm phone (bounded research window, then playback is stopped)
+      </label>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={form.watch_full_video}
+          disabled={!form.watch_enabled}
+          onChange={(e) => setForm({ ...form, watch_full_video: e.target.checked })}
+        />
+        Watch the whole video (up to the &quot;max video minutes&quot; limit) instead of a short window
+      </label>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={form.device_search_enabled}
+          onChange={(e) => setForm({ ...form, device_search_enabled: e.target.checked })}
+        />
+        Also search each query in the YouTube app on the phone and record where videos rank there
       </label>
       <label className="check">
         <input

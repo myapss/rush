@@ -1,6 +1,7 @@
 """Research navigation in the YouTube Android app.
 
-Uses the device's guarded tap/swipe to:
+Uses the device's guarded tap/swipe/search-typing to:
+  * search in the YouTube app and read the result list a viewer would see,
   * skip skippable ads and dismiss pop-ups (so captured frames show the video),
   * open the description panel and its "Show transcript" view and read the
     transcript text from the UI hierarchy (no OCR needed).
@@ -41,10 +42,7 @@ class WatchResult:
     ads_skipped: int = 0
     popups_dismissed: int = 0
     notes: list[str] = field(default_factory=list)
-
-    @property
-    def watched_seconds(self) -> int:
-        return self.frames[-1].at_second if self.frames else 0
+    watched_seconds: int = 0
 
     def summary(self) -> str:
         parts = [f"{len(self.frames)} frames"]
@@ -177,7 +175,8 @@ def watch_and_capture(
     (optionally) read the transcript panel. Playback is always stopped."""
     window = watch_seconds
     if duration_seconds:
-        window = min(window, max(duration_seconds - 2, 5))
+        # Stop a few seconds before the end so autoplay never starts the next video.
+        window = min(window, max(duration_seconds - 5, 5))
     frames = max(1, frames)
     lead_in = min(6, max(window // (frames + 1), 2))
     interval = max((window - lead_in) // frames, 1)
@@ -204,8 +203,111 @@ def watch_and_capture(
             if i < frames - 1:
                 sleep(interval)
                 elapsed += interval
+                if navigate:
+                    handle_interruptions(device, result, sleep)  # mid-roll ads, pop-ups
+        if window > elapsed:
+            sleep(window - elapsed)  # keep watching to the end of the window
+            elapsed = window
+        result.watched_seconds = elapsed
         if navigate and read_transcript:
             result.transcript = read_transcript_panel(device, result, sleep)
     finally:
         device.stop_playback()
     return result
+
+
+# ---------------------------------------------------------------- in-app search
+SEARCH_BUTTON = r"^search$|^search youtube$"
+# Result cards expose one content-desc such as
+#   "<title> - 12 minutes, 4 seconds - Go to channel - <channel> - 2.1M views - 3 years ago - play video"
+RESULT_DESC = re.compile(r" - .*\b(views?|watching)\b", re.IGNORECASE)
+DURATION_PART = re.compile(r"^(\d+ (hours?|minutes?|seconds?),? ?)+$", re.IGNORECASE)
+
+
+@dataclass
+class AppSearchResult:
+    rank: int
+    title: str
+    channel: str | None
+
+
+@dataclass
+class AppSearch:
+    query: str
+    results: list[AppSearchResult] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+
+def parse_result_desc(desc: str) -> tuple[str, str | None] | None:
+    """(title, channel) from a search-result card's content description."""
+    if not RESULT_DESC.search(desc) or desc.lower().startswith(("ad ", "sponsored", "shorts")):
+        return None
+    parts = [p.strip() for p in desc.split(" - ")]
+    title = parts[0]
+    channel = None
+    for i, part in enumerate(parts):
+        if part.lower() == "go to channel" and i + 1 < len(parts):
+            channel = parts[i + 1]
+            break
+    if channel is None and len(parts) > 2 and DURATION_PART.match(parts[1]):
+        channel = parts[2]
+    return (title, channel) if len(title) >= 3 else None
+
+
+def search_in_app(
+    device: DeviceController,
+    query: str,
+    *,
+    max_results: int = 20,
+    pages: int = 3,
+    sleep=time.sleep,
+) -> AppSearch:
+    """Open YouTube, type the query into the search box and read the results
+    list (titles and channels, in the order the app shows them). Nothing is
+    opened, liked or subscribed to; the app is closed afterwards."""
+    out = AppSearch(query=query)
+    package = getattr(device, "youtube_package", None) or "com.google.android.youtube"
+    nav = WatchResult()
+    try:
+        device.open_app(package)
+        sleep(4)
+        handle_interruptions(device, nav, sleep, max_polls=2)
+        elements = device.ui_elements()
+        width, height = _screen(elements)
+        button = find(elements, SEARCH_BUTTON)
+        if button is None:
+            out.notes.append("search button not found on the home screen")
+            return out
+        device.tap(*button.center)
+        sleep(2)
+        out.query = device.type_search(query)
+        sleep(4)
+        seen: set[str] = set()
+        for page in range(pages):
+            new = 0
+            for el in device.ui_elements():
+                parsed = parse_result_desc(el.desc)
+                if not parsed or parsed[0].lower() in seen:
+                    continue
+                seen.add(parsed[0].lower())
+                out.results.append(AppSearchResult(rank=len(out.results) + 1, title=parsed[0], channel=parsed[1]))
+                new += 1
+                if len(out.results) >= max_results:
+                    return out
+            if new == 0 and page > 0:
+                break
+            device.swipe(width // 2, int(height * 0.8), width // 2, int(height * 0.3), 700)
+            sleep(3)  # read at a person's pace
+        if not out.results:
+            out.notes.append("no result cards could be read")
+        return out
+    except NAV_ERRORS as exc:
+        out.notes.append(f"in-app search: {exc}")
+        return out
+    finally:
+        out.notes.extend(nav.notes)
+        device.stop_playback()
+
+
+def normalize_title(title: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()

@@ -142,7 +142,7 @@ def test_adb_controller_has_no_text_input_or_free_shell():
     public = {name for name in dir(AdbDeviceController) if not name.startswith("_")}
     assert public == {
         "connect", "status", "ensure_connected", "open_app", "open_video", "screenshot",
-        "ui_elements", "tap", "swipe", "press_back", "stop_playback",
+        "ui_elements", "tap", "swipe", "press_back", "stop_playback", "type_search",
     }
 
 

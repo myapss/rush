@@ -38,6 +38,7 @@ class UiElement:
     package: str
     clickable: bool
     bounds: tuple[int, int, int, int]
+    focused: bool = False
     children: list[UiElement] = field(default_factory=list)
     parent: UiElement | None = field(default=None, repr=False)
 
@@ -92,6 +93,7 @@ def parse_ui_dump(raw: str) -> list[UiElement]:
             class_name=node.get("class", "") or "",
             package=node.get("package", "") or "",
             clickable=node.get("clickable") == "true",
+            focused=node.get("focused") == "true",
             bounds=tuple(int(v) for v in m.groups()) if m else (0, 0, 0, 0),  # type: ignore[arg-type]
             parent=parent,
         )
@@ -136,6 +138,20 @@ class EngagementBlocked(Exception):
     pass
 
 
+# The only text field the agent may type into: the YouTube app's search box.
+SEARCH_FIELD = re.compile(r"search_edit_text|search_query|search_box|^search youtube$", re.IGNORECASE)
+
+
+def sanitize_search_query(query: str, max_len: int = 100) -> str:
+    """Letters, digits, spaces and a little punctuation only. `adb shell input
+    text` goes through the device's shell, and it cannot type non-ASCII text."""
+    cleaned = re.sub(r"[^A-Za-z0-9 .,\-]", " ", query)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()[:max_len].strip()
+    if not cleaned:
+        raise EngagementBlocked("Search query is empty after removing unsupported characters")
+    return cleaned
+
+
 class EngagementGuard:
     def check_tap(self, elements: list[UiElement], x: int, y: int) -> UiElement:
         target = clickable_target(elements, x, y)
@@ -147,3 +163,20 @@ class EngagementGuard:
                     f"Tap at ({x},{y}) refused: target looks like an engagement control ({node.label[:80]!r})"
                 )
         return target
+
+    def check_text_input(self, elements: list[UiElement]) -> UiElement:
+        """Typing is allowed only into the focused YouTube search box. A comment
+        box, reply box or any other field is refused."""
+        focused = [e for e in elements if e.focused]
+        if not focused:
+            raise EngagementBlocked("No focused text field; typing refused")
+        field = focused[-1]
+        hint = " ".join((field.text, field.desc, field.resource_id))
+        if "EditText" not in field.class_name:
+            raise EngagementBlocked(f"Focused element is not a text field ({field.class_name}); typing refused")
+        if ENGAGEMENT_PATTERNS.search(hint):
+            raise EngagementBlocked(f"Focused field looks like an engagement field ({hint[:80]!r}); typing refused")
+        if not (SEARCH_FIELD.search(field.resource_id) or SEARCH_FIELD.search(field.desc)
+                or SEARCH_FIELD.search(field.text)):
+            raise EngagementBlocked(f"Focused field is not the YouTube search box ({hint[:80]!r}); typing refused")
+        return field

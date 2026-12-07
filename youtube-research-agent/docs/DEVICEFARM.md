@@ -43,6 +43,7 @@ ADB commands the agent runs (`backend/app/services/device.py`):
 | Tap | `adb -s <addr> shell input tap <x> <y>` (guarded, see below) |
 | Swipe / scroll | `adb -s <addr> shell input swipe <x1> <y1> <x2> <y2> <ms>` |
 | Back | `adb -s <addr> shell input keyevent KEYCODE_BACK` |
+| Search in the app | `adb -s <addr> shell input text <query, spaces as %s>` then `input keyevent KEYCODE_ENTER` (only into the focused search box) |
 | Stop playback | `input keyevent KEYCODE_MEDIA_PAUSE`, `input keyevent KEYCODE_HOME`, `am force-stop com.google.android.youtube` |
 
 ### What the gestures are used for
@@ -56,6 +57,21 @@ ADB commands the agent runs (`backend/app/services/device.py`):
    and reads the transcript text from the UI tree (no OCR). Claude then sees
    what was said, not only frames. Turn this off with *Read the video's
    transcript on the phone* in Settings.
+
+4. **In-app search** (off by default; *Also search each query in the YouTube
+   app* in Settings). For each query the agent opens the app, taps the search
+   icon, types the query, reads the result list over a few slow scrolls, and
+   closes the app. Results are matched by title to the YouTube Data API results
+   for the same query; each matched video gets an `app_search_rank` (shown on
+   the dashboard and given to Claude). Titles seen only in the app are listed
+   in the activity log. The Data API stays the source of video IDs and stats,
+   because the app's screen does not expose IDs.
+5. **Whole-video watching** (off by default; *Watch the whole video*). The video
+   plays until 5 s before its end (so autoplay never starts another video), up
+   to *max video minutes*. Frames are spread over the whole video and ads are
+   handled between frames. A session's total watching is capped at the
+   stale-session timeout minus 20 minutes (`SESSION_STALE_AFTER_MINUTES`,
+   default 120); further videos in that session are analysed from metadata.
 
 Turn all gestures off with *Let the phone tap and swipe* in Settings; the
 agent then only opens the video, captures frames and stops playback.
@@ -73,8 +89,12 @@ agent then only opens the video, captures frames and stops playback.
 * **No double-tap likes.** Taps are at least 1.5 s apart, so double-tap-to-like
   on Shorts cannot happen; swipes must travel at least 150 px, so a "swipe" can
   not be used as a long-press.
-* **No typing and no free shell.** There is no text-input method and no way to
-  run an arbitrary command; the public method set is asserted by a unit test.
+* **Typing only into the search box.** `type_search` checks, before typing and
+  again before Enter, that the focused field is an `EditText` identified as the
+  YouTube search box, and refuses comment, reply or any other field. The query
+  is reduced to letters, digits, spaces and `.,-` (max 100 characters) so it
+  is safe for the device shell. There is no general text-input method and no
+  way to run an arbitrary command; the public method set is asserted by a test.
 * **App allowlist.** `open_app` only launches the YouTube package.
 * **Playback is always stopped** at the end of the research window, even on
   errors.
@@ -85,7 +105,8 @@ agent then only opens the video, captures frames and stops playback.
 |---|---|
 | ADB controller logic (command construction, error handling, bounded watch window, playback always stopped) | **Tested** with a simulated command runner (`tests/test_units.py`). |
 | Tap guard, tap spacing, swipe minimum, app allowlist, UI-dump fallback; ad skipping, pop-up dismissal and transcript reading on scripted screens | **Tested** (`tests/test_navigation.py`). |
-| **Navigation selectors against the real YouTube app** | **NOT tested.** The labels ("Skip ad", "...more", "Show transcript", ...) are best-effort English matches; other languages or app versions may need the patterns in `navigator.py` adjusted. A selector that misses only means the step is skipped, never that an unsafe tap happens. |
+| Search-box typing guard, query sanitising, result parsing, in-app search flow, rank matching, whole-video watching and its time budget | **Tested** (`tests/test_navigation.py`, `tests/test_workflow.py`). |
+| **Navigation selectors against the real YouTube app** | **NOT tested.** The labels ("Skip ad", "...more", "Show transcript", the search icon and box, the result-card description format, ...) are best-effort English matches; other languages or app versions may need the patterns in `navigator.py` adjusted. A selector that misses only means the step is skipped, never that an unsafe tap happens. |
 | Real `adb` binary with no device attached | **Tested**: connection refused / device not found are reported as `disconnected` with the error shown on the dashboard. |
 | **A real DeviceFarm.io phone** | **NOT tested.** There was no DeviceFarm account, Automation add-on or ADB endpoint available. |
 | YouTube app accepting the VIEW intent and `screencap` returning the player | **NOT tested on DeviceFarm.** Standard Android behaviour, but DeviceFarm's ROM, the app version, or `FLAG_SECURE` could change it. |

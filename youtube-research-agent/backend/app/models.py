@@ -188,6 +188,10 @@ class AgentSettings(Base):
     device_navigation_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     # Open description -> "Show transcript" on the phone and read it
     device_read_transcript: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    # Search each query in the YouTube app too and record where results rank there
+    device_search_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # Watch the whole video (up to max_video_minutes_to_watch) instead of a short window
+    watch_full_video: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     comment_drafts_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
@@ -241,6 +245,8 @@ class DiscoveredVideo(Base):
     like_count: Mapped[int | None] = mapped_column(Integer)
     comment_count: Mapped[int | None] = mapped_column(Integer)
     search_query: Mapped[str | None] = mapped_column(String(500))
+    # Position in the YouTube app's own search results for search_query (1 = top), if seen there
+    app_search_rank: Mapped[int | None] = mapped_column(Integer)
     relevance_score: Mapped[float | None] = mapped_column(Float)  # 0-100, from Claude triage
     triage_reason: Mapped[str | None] = mapped_column(Text)
     status: Mapped[VideoStatus] = mapped_column(_enum(VideoStatus, "video_status"), default=VideoStatus.DISCOVERED)

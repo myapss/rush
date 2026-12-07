@@ -49,6 +49,8 @@ export interface AgentSettings {
   max_video_minutes_to_watch: number;
   device_navigation_enabled: boolean;
   device_read_transcript: boolean;
+  device_search_enabled: boolean;
+  watch_full_video: boolean;
   comment_drafts_enabled: boolean;
 }
 
@@ -114,6 +116,7 @@ export interface Video {
   like_count: number | null;
   comment_count: number | null;
   search_query: string | null;
+  app_search_rank: number | null;
   relevance_score: number | null;
   triage_reason: string | null;
   status: string;

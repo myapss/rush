@@ -150,11 +150,13 @@ class FakeBrain:
         )
 
 
-def node(text="", desc="", rid="", clickable=False, bounds=(0, 0, 1080, 2400), children=()):
+def node(text="", desc="", rid="", clickable=False, bounds=(0, 0, 1080, 2400), children=(),
+         cls="android.view.View", focused=False):
     b = f"[{bounds[0]},{bounds[1]}][{bounds[2]},{bounds[3]}]"
     inner = "".join(children)
-    return (f'<node text="{text}" content-desc="{desc}" resource-id="{rid}" class="android.view.View" '
-            f'package="com.google.android.youtube" clickable="{str(clickable).lower()}" bounds="{b}">{inner}</node>')
+    return (f'<node text="{text}" content-desc="{desc}" resource-id="{rid}" class="{cls}" '
+            f'package="com.google.android.youtube" clickable="{str(clickable).lower()}" '
+            f'focused="{str(focused).lower()}" bounds="{b}">{inner}</node>')
 
 
 def screen(*children) -> str:
@@ -169,6 +171,26 @@ PLAYER = screen(
          clickable=True, bounds=(0, 800, 200, 900)),
     node(text="Subscribe", clickable=True, bounds=(800, 720, 1060, 790)),
 )
+
+HOME = screen(
+    node(desc="Search", clickable=True, rid="com.google.android.youtube:id/menu_item_1", bounds=(900, 60, 1000, 160)),
+    node(desc="Notifications", clickable=True, bounds=(780, 60, 880, 160)),
+)
+SEARCH_BOX = screen(
+    node(text="Search YouTube", rid="com.google.android.youtube:id/search_edit_text", cls="android.widget.EditText",
+         clickable=True, focused=True, bounds=(120, 60, 900, 160)),
+)
+COMMENT_BOX = screen(
+    node(text="Add a comment...", cls="android.widget.EditText", clickable=True, focused=True, bounds=(0, 1800, 1080, 1900)),
+)
+
+
+def results_screen(*titles: str, channel: str = "Baker") -> str:
+    return screen(*[
+        node(desc=f"{t} - 10 minutes, 2 seconds - Go to channel - {channel} - 12K views - 2 weeks ago - play video",
+             clickable=True, bounds=(0, 200 + i * 400, 1080, 580 + i * 400))
+        for i, t in enumerate(titles)
+    ])
 
 
 class FakeDevice:
@@ -186,6 +208,9 @@ class FakeDevice:
         self.screens: list[str] = []
         self.guard = EngagementGuard()
         self._current = PLAYER
+        # Optional: query -> result titles. When set, the fake behaves like the
+        # app for search (home -> search box -> results).
+        self.app_results = None
 
     def status(self) -> DeviceInfo:
         return DeviceInfo(connected=self.connected, serial="host:5555", model="Pixel", android_version="14",
@@ -197,11 +222,14 @@ class FakeDevice:
 
     def open_app(self, package: str) -> None:
         self.log.append(f"open_app {package}")
+        if self.app_results is not None:
+            self._current = HOME
 
     def open_video(self, url: str) -> None:
         if self.fail_open:
             raise DeviceError("simulated playback failure")
         self.log.append(f"open {url}")
+        self._current = PLAYER
 
     def screenshot(self) -> bytes:
         self.log.append("screenshot")
@@ -219,6 +247,8 @@ class FakeDevice:
 
         target = self.guard.check_tap(parse_ui_dump(self._current), x, y)
         self.log.append(f"tap {target.label}")
+        if self.app_results is not None and "menu_item_1" in target.label:
+            self._current = SEARCH_BOX
         return target
 
     def swipe(self, x1, y1, x2, y2, duration_ms=400) -> None:
@@ -227,8 +257,19 @@ class FakeDevice:
     def press_back(self) -> None:
         self.log.append("back")
 
+    def type_search(self, query: str) -> str:
+        from app.services.ui import parse_ui_dump, sanitize_search_query
+
+        text = sanitize_search_query(query)
+        self.guard.check_text_input(parse_ui_dump(self._current))
+        self.log.append(f"type {text}")
+        if self.app_results is not None:
+            self._current = results_screen(*self.app_results(text))
+        return text
+
     def stop_playback(self) -> None:
         self.log.append("stop")
+        self._current = PLAYER
 
 
 class Clock:

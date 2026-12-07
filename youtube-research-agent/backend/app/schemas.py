@@ -67,6 +67,8 @@ class SettingsIn(BaseModel):
     max_video_minutes_to_watch: int | None = Field(default=None, ge=1, le=600)
     device_navigation_enabled: bool | None = None
     device_read_transcript: bool | None = None
+    device_search_enabled: bool | None = None
+    watch_full_video: bool | None = None
     comment_drafts_enabled: bool | None = None
 
     @field_validator("operating_days")
@@ -113,6 +115,8 @@ class SettingsOut(ORM):
     max_video_minutes_to_watch: int
     device_navigation_enabled: bool
     device_read_transcript: bool
+    device_search_enabled: bool
+    watch_full_video: bool
     comment_drafts_enabled: bool
 
 
@@ -168,6 +172,7 @@ class VideoOut(ORM):
     like_count: int | None
     comment_count: int | None
     search_query: str | None
+    app_search_rank: int | None = None
     relevance_score: float | None
     triage_reason: str | None
     status: str

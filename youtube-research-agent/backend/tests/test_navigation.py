@@ -174,6 +174,7 @@ def test_navigator_skips_ads_dismisses_popups_and_reads_transcript():
         AD,                    # skip ad
         POPUP,                 # dismiss
         PLAYER,                # nothing more to handle
+        PLAYER,                # check between frames
         PLAYER,                # transcript: find "...more"
         DESCRIPTION,           # no transcript button yet -> swipe
         DESCRIPTION_WITH_TRANSCRIPT,
@@ -202,7 +203,7 @@ def test_navigator_waits_out_unskippable_ads():
 def test_navigator_without_transcript_button_backs_out():
     dev = FakeDevice()
     dev.screens = [PLAYER, PLAYER] + [DESCRIPTION] * 4
-    res = watch_and_capture(dev, URL, 30, 1, 600, sleep=NOSLEEP)
+    res = watch_and_capture(dev, URL, 30, 1, 600, sleep=NOSLEEP)  # 1 frame: no between-frame check
     assert res.transcript is None
     assert any("Show transcript" in n for n in res.notes)
     assert dev.log.count("back") == 1 and dev.log[-1] == "stop"
@@ -231,3 +232,94 @@ def test_navigator_opens_app_when_intent_fails():
     dev = Flaky()
     res = watch_and_capture(dev, URL, 30, 1, 600, navigate=False, sleep=NOSLEEP)
     assert "open_app com.google.android.youtube" in dev.log and len(res.frames) == 1
+
+
+# ---------------------------------------------------------------- typing / in-app search
+from app.services.navigator import parse_result_desc, search_in_app  # noqa: E402
+from app.services.ui import sanitize_search_query  # noqa: E402
+from tests.fakes import COMMENT_BOX, HOME, SEARCH_BOX, results_screen  # noqa: E402
+
+
+def test_typing_only_into_the_search_box():
+    guard = EngagementGuard()
+    assert "search_edit_text" in guard.check_text_input(parse_ui_dump(SEARCH_BOX)).resource_id
+    with pytest.raises(EngagementBlocked, match="engagement"):
+        guard.check_text_input(parse_ui_dump(COMMENT_BOX))
+    with pytest.raises(EngagementBlocked, match="No focused"):
+        guard.check_text_input(parse_ui_dump(PLAYER))
+    other = screen(node(text="Your name", cls="android.widget.EditText", focused=True, bounds=(0, 0, 500, 100)))
+    with pytest.raises(EngagementBlocked, match="not the YouTube search box"):
+        guard.check_text_input(parse_ui_dump(other))
+
+
+def test_search_query_is_sanitized_for_the_device_shell():
+    assert sanitize_search_query("sourdough; rm -rf / && `x` 'starter'") == "sourdough rm -rf x starter"
+    assert len(sanitize_search_query("a" * 300)) == 100
+    with pytest.raises(EngagementBlocked):
+        sanitize_search_query("¿¡$$$!?")
+
+
+def test_adb_type_search_checks_focus_then_types_and_submits():
+    runner = Runner(SEARCH_BOX)
+    dev = AdbDeviceController("h:1", runner=runner)
+    assert dev.type_search("sourdough starter tips") == "sourdough starter tips"
+    assert runner.inputs() == [["input", "text", "sourdough%sstarter%stips"], ["input", "keyevent", "KEYCODE_ENTER"]]
+
+
+def test_adb_type_search_refused_in_comment_box():
+    runner = Runner(COMMENT_BOX)
+    dev = AdbDeviceController("h:1", runner=runner)
+    with pytest.raises(EngagementBlocked):
+        dev.type_search("great video")
+    assert runner.inputs() == []
+
+
+def test_parse_result_desc():
+    assert parse_result_desc(
+        "Shaping a boule - 8 minutes - Go to channel - Bread Lab - 3.4K views - 1 day ago - play video"
+    ) == ("Shaping a boule", "Bread Lab")
+    assert parse_result_desc("Search") is None
+    assert parse_result_desc("Ad - Buy flour - 1M views") is None
+
+
+def test_search_in_app_reads_results_in_order():
+    dev = FakeDevice()
+    dev.screens = [
+        HOME,                                             # interruptions check
+        HOME,                                             # find search button
+        SEARCH_BOX,                                       # (current screen while typing)
+        results_screen("Starter basics", "Feeding a levain"),
+        results_screen("Feeding a levain", "Hydration explained"),
+        results_screen("Hydration explained"),
+    ]
+    # The tap on the search button happens on HOME; typing happens on SEARCH_BOX.
+    orig_tap = dev.tap
+
+    def tap(x, y):
+        target = orig_tap(x, y)
+        dev.ui_elements()  # the app moves to the search box
+        return target
+
+    dev.tap = tap
+    found = search_in_app(dev, "levain feeding", sleep=NOSLEEP)
+    assert [r.title for r in found.results] == ["Starter basics", "Feeding a levain", "Hydration explained"]
+    assert [r.rank for r in found.results] == [1, 2, 3]
+    assert found.results[0].channel == "Baker"
+    assert "tap Search com.google.android.youtube:id/menu_item_1" in dev.log
+    assert "type levain feeding" in dev.log
+    assert dev.log[0] == "open_app com.google.android.youtube" and dev.log[-1] == "stop"
+
+
+def test_search_in_app_without_search_button_gives_up_cleanly():
+    dev = FakeDevice()
+    found = search_in_app(dev, "q", sleep=NOSLEEP)
+    assert found.results == [] and any("search button" in n for n in found.notes)
+    assert not any(e.startswith("type") for e in dev.log) and dev.log[-1] == "stop"
+
+
+def test_full_length_watch_checks_for_mid_roll_ads():
+    dev = FakeDevice()
+    dev.screens = [PLAYER, PLAYER, AD, PLAYER, PLAYER]
+    res = watch_and_capture(dev, URL, 1200, 4, 1200, read_transcript=False, sleep=NOSLEEP)
+    assert res.ads_skipped == 1
+    assert len(res.frames) == 4 and res.watched_seconds == 1195

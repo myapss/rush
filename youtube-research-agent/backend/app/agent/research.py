@@ -37,7 +37,8 @@ from app.services.claude import (
     VideoForReview,
 )
 from app.services.device import DeviceController, DeviceError, Frame
-from app.services.navigator import watch_and_capture
+from app.config import get_settings
+from app.services.navigator import normalize_title, search_in_app, watch_and_capture
 from app.services.youtube import (
     VideoInfo,
     YouTubeClient,
@@ -88,6 +89,7 @@ def _review_from_row(v: DiscoveredVideo, transcript: str | None = None) -> Video
         like_count=v.like_count,
         comment_count=v.comment_count,
         transcript=transcript,
+        app_search_rank=v.app_search_rank,
     )
 
 
@@ -330,6 +332,9 @@ class ResearchAgent:
             remaining = settings.daily_discovery_limit - usage.discovered
             units_left = settings.daily_youtube_quota_units - usage.youtube_units
             units_at_start = self.youtube.units_used
+            app_search = (
+                settings.device_search_enabled and self.device is not None and self._device_ready(db)
+            )
 
             for idx in chosen:
                 self._check_running(db, campaign)
@@ -390,6 +395,51 @@ class ResearchAgent:
                     data={"query": query, "order": order, "results": len(ids), "new": added},
                 )
                 db.commit()
+                if app_search:
+                    app_search = self._search_in_app(db, campaign_id, session_id, query, ids, settings)
+
+    def _search_in_app(self, db: Session, campaign_id: int, session_id: int, query: str,
+                       api_ids: list[str], settings) -> bool:
+        """Search the same query in the YouTube app on the phone and record each
+        API result's position in the app's list. Returns False if the device
+        failed (no more in-app searches this session)."""
+        try:
+            found = search_in_app(self.device, query, max_results=settings.results_per_query,  # type: ignore[arg-type]
+                                  sleep=self.sleep)
+        except DeviceError as exc:
+            self._mark_device(db, DeviceStatus.ERROR, str(exc))
+            activity.record(db, "device_error", f"In-app search failed, continuing with API results: {exc}",
+                            campaign_id=campaign_id, session_id=session_id, level="warning")
+            db.commit()
+            return False
+        ranks = {}
+        for r in found.results:
+            ranks.setdefault(normalize_title(r.title), r.rank)
+        rows = db.scalars(
+            select(DiscoveredVideo).where(
+                DiscoveredVideo.campaign_id == campaign_id, DiscoveredVideo.youtube_video_id.in_(api_ids)
+            )
+        ).all() if api_ids else []
+        matched = 0
+        for row in rows:
+            rank = ranks.get(normalize_title(row.title))
+            if rank is not None:
+                matched += 1
+                if row.app_search_rank is None or rank < row.app_search_rank:
+                    row.app_search_rank = rank
+        matched_titles = {normalize_title(r.title) for r in rows}
+        unmatched = [r.title for r in found.results if normalize_title(r.title) not in matched_titles]
+        activity.record(
+            db, "app_search",
+            f"Searched '{found.query}' in the YouTube app: {len(found.results)} results read, "
+            f"{matched} matched API results",
+            campaign_id=campaign_id, session_id=session_id,
+            level="info" if found.results else "warning",
+            data={"query": found.query, "results": len(found.results), "matched": matched,
+                  "only_in_app": unmatched[:15], "notes": found.notes[:10]},
+        )
+        db.commit()
+        return True
 
     # Step C (selection) ----------------------------------------------------
     def _triage(self, campaign_id: int, session_id: int, stats: SessionStats) -> None:
@@ -462,6 +512,9 @@ class ResearchAgent:
             ).all()
             ctx = self._context(db, campaign)
             device_ok = settings.watch_enabled and self.device is not None and self._device_ready(db)
+            # Keep a session's total watching inside the stale-session timeout.
+            watch_time_left = max(600, (get_settings().session_stale_after_minutes - 20) * 60)
+            max_watch = settings.max_video_minutes_to_watch * 60
 
             for video in videos:
                 self._check_running(db, campaign)
@@ -471,13 +524,14 @@ class ResearchAgent:
                 if (
                     device_ok
                     and watch_budget > 0
-                    and (video.duration_seconds or 0) <= settings.max_video_minutes_to_watch * 60
+                    and (video.duration_seconds or 0) <= max_watch
+                    and (window := self._watch_window(settings, video.duration_seconds)) <= watch_time_left
                 ):
                     try:
                         watch = watch_and_capture(
                             self.device,  # type: ignore[arg-type]
                             watch_url(video.youtube_video_id),
-                            settings.watch_seconds_per_video,
+                            window,
                             settings.frames_per_video,
                             video.duration_seconds,
                             navigate=settings.device_navigation_enabled,
@@ -488,6 +542,7 @@ class ResearchAgent:
                         watched_seconds = watch.watched_seconds
                         device_transcript = watch.transcript
                         watch_budget -= 1
+                        watch_time_left -= window
                         activity.record(
                             db, "watched", f"Watched '{video.title}' on device for ~{watched_seconds}s: "
                             f"{watch.summary()}", campaign_id=campaign_id, session_id=session_id,
@@ -579,6 +634,12 @@ class ResearchAgent:
         return [f"[{dec.value}] {title}: {(summary or '')[:200]}" for title, dec, summary in rows]
 
     # Device helpers --------------------------------------------------------
+    @staticmethod
+    def _watch_window(settings, duration_seconds: int | None) -> int:
+        if settings.watch_full_video and duration_seconds:
+            return min(duration_seconds, settings.max_video_minutes_to_watch * 60)
+        return settings.watch_seconds_per_video
+
     def _device_ready(self, db: Session) -> bool:
         assert self.device is not None
         try:

@@ -41,7 +41,7 @@ from typing import Protocol
 
 from PIL import Image
 
-from app.services.ui import EngagementBlocked, EngagementGuard, UiElement, parse_ui_dump
+from app.services.ui import EngagementBlocked, EngagementGuard, UiElement, parse_ui_dump, sanitize_search_query
 
 log = logging.getLogger(__name__)
 
@@ -91,6 +91,8 @@ class DeviceController(Protocol):
     def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 400) -> None: ...
 
     def press_back(self) -> None: ...
+
+    def type_search(self, query: str) -> str: ...
 
     def stop_playback(self) -> None: ...
 
@@ -267,6 +269,25 @@ class AdbDeviceController:
 
     def press_back(self) -> None:
         self._shell("input", "keyevent", "KEYCODE_BACK")
+
+    def _check_search_focus(self) -> None:
+        try:
+            elements = self.ui_elements()
+        except DeviceError as exc:
+            raise EngagementBlocked(f"UI hierarchy unavailable, typing refused: {exc}") from exc
+        self.guard.check_text_input(elements)
+
+    def type_search(self, query: str) -> str:
+        """Type a query into the focused YouTube search box and submit it.
+        Refused unless the focused field is the search box (checked before
+        typing and again before pressing Enter)."""
+        text = sanitize_search_query(query)
+        self._check_search_focus()
+        self._shell("input", "text", text.replace(" ", "%s"))
+        self._check_search_focus()
+        self._shell("input", "keyevent", "KEYCODE_ENTER")
+        log.info("Searched in app: %r", text)
+        return text
 
     def stop_playback(self) -> None:
         for args in (
