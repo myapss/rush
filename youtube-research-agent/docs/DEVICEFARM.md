@@ -37,18 +37,55 @@ ADB commands the agent runs (`backend/app/services/device.py`):
 | Connect | `adb connect <addr>` |
 | Health | `adb -s <addr> get-state`, `getprop ro.product.model`, `getprop ro.build.version.release` |
 | Open a video | `adb -s <addr> shell am start -W -a android.intent.action.VIEW -d https://www.youtube.com/watch?v=<id> -p com.google.android.youtube` |
-| Read the screen | `adb -s <addr> exec-out screencap -p` |
+| Open the YouTube app | `adb -s <addr> shell monkey -p com.google.android.youtube -c android.intent.category.LAUNCHER 1` (fallback when the intent fails; only allow-listed packages) |
+| Capture a frame | `adb -s <addr> exec-out screencap -p` |
+| Read the screen's UI tree | `adb -s <addr> exec-out uiautomator dump /dev/tty` (fallback: `shell uiautomator dump /sdcard/research_ui.xml` + `exec-out cat`) |
+| Tap | `adb -s <addr> shell input tap <x> <y>` (guarded, see below) |
+| Swipe / scroll | `adb -s <addr> shell input swipe <x1> <y1> <x2> <y2> <ms>` |
+| Back | `adb -s <addr> shell input keyevent KEYCODE_BACK` |
 | Stop playback | `input keyevent KEYCODE_MEDIA_PAUSE`, `input keyevent KEYCODE_HOME`, `am force-stop com.google.android.youtube` |
 
-The controller has **no tap, swipe, text-input or free-form shell method**, so
-the code cannot like, subscribe, comment or otherwise engage, even by accident
-(this is asserted by a unit test).
+### What the gestures are used for
+
+`backend/app/services/navigator.py`, while a video plays:
+
+1. Skips skippable ads ("Skip ad") and waits out unskippable ones, so the
+   captured frames show the video itself.
+2. Dismisses pop-ups ("No thanks", "Not now", "Dismiss", ...).
+3. Opens the description ("...more"), scrolls to **Show transcript**, opens it
+   and reads the transcript text from the UI tree (no OCR). Claude then sees
+   what was said, not only frames. Turn this off with *Read the video's
+   transcript on the phone* in Settings.
+
+Turn all gestures off with *Let the phone tap and swipe* in Settings; the
+agent then only opens the video, captures frames and stops playback.
+
+### Guardrails (enforced in code and covered by tests)
+
+* **Engagement guard** (`backend/app/services/ui.py`). Before every tap the
+  controller dumps the live UI tree, finds the clickable element under the
+  point and refuses the tap if its text, description or resource id, or any
+  child's, matches like, dislike, subscribe, comment, reply, share, save,
+  playlist, download, join, membership, Super Thanks, notifications/bell,
+  report, chat, follow, vote, remix, clip, buy/shop, cast, and similar.
+* **Fails closed.** If the UI tree cannot be read, or nothing clickable is
+  under the point, the tap is refused.
+* **No double-tap likes.** Taps are at least 1.5 s apart, so double-tap-to-like
+  on Shorts cannot happen; swipes must travel at least 150 px, so a "swipe" can
+  not be used as a long-press.
+* **No typing and no free shell.** There is no text-input method and no way to
+  run an arbitrary command; the public method set is asserted by a unit test.
+* **App allowlist.** `open_app` only launches the YouTube package.
+* **Playback is always stopped** at the end of the research window, even on
+  errors.
 
 ## 3. Test status
 
 | Component | Status |
 |---|---|
-| ADB controller logic (command construction, error handling, the "no engagement methods" guarantee, bounded watch window, playback always stopped) | **Tested** with a simulated command runner (`tests/test_units.py`). |
+| ADB controller logic (command construction, error handling, bounded watch window, playback always stopped) | **Tested** with a simulated command runner (`tests/test_units.py`). |
+| Tap guard, tap spacing, swipe minimum, app allowlist, UI-dump fallback; ad skipping, pop-up dismissal and transcript reading on scripted screens | **Tested** (`tests/test_navigation.py`). |
+| **Navigation selectors against the real YouTube app** | **NOT tested.** The labels ("Skip ad", "...more", "Show transcript", ...) are best-effort English matches; other languages or app versions may need the patterns in `navigator.py` adjusted. A selector that misses only means the step is skipped, never that an unsafe tap happens. |
 | Real `adb` binary with no device attached | **Tested**: connection refused / device not found are reported as `disconnected` with the error shown on the dashboard. |
 | **A real DeviceFarm.io phone** | **NOT tested.** There was no DeviceFarm account, Automation add-on or ADB endpoint available. |
 | YouTube app accepting the VIEW intent and `screencap` returning the player | **NOT tested on DeviceFarm.** Standard Android behaviour, but DeviceFarm's ROM, the app version, or `FLAG_SECURE` could change it. |
@@ -63,6 +100,8 @@ adb -s <host:port> get-state            # expect: device
 adb -s <host:port> shell am start -a android.intent.action.VIEW \
     -d https://www.youtube.com/watch?v=dQw4w9WgXcQ -p com.google.android.youtube
 adb -s <host:port> exec-out screencap -p > frame.png   # open frame.png: is the player visible?
+adb -s <host:port> exec-out uiautomator dump /dev/tty | head -c 400   # expect <?xml ... <hierarchy
+adb -s <host:port> shell input swipe 540 1800 540 900 500          # scroll; harmless
 adb -s <host:port> shell am force-stop com.google.android.youtube
 ```
 

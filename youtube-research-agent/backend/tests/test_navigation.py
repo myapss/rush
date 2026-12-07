@@ -1,0 +1,233 @@
+"""Guarded tap/swipe/open-app and YouTube research navigation."""
+
+import subprocess
+
+import pytest
+
+from app.services.device import MIN_TAP_INTERVAL_S, AdbDeviceController, DeviceError
+from app.services.navigator import watch_and_capture
+from app.services.ui import EngagementBlocked, EngagementGuard, parse_ui_dump
+from tests.fakes import PLAYER, FakeDevice, node, screen
+
+URL = "https://www.youtube.com/watch?v=abcdefghijk"
+NOSLEEP = lambda s: None  # noqa: E731
+
+
+# ---------------------------------------------------------------- guard
+def test_guard_blocks_engagement_controls():
+    els = parse_ui_dump(PLAYER)
+    guard = EngagementGuard()
+    with pytest.raises(EngagementBlocked, match="engagement"):
+        guard.check_tap(els, 100, 850)  # like button
+    with pytest.raises(EngagementBlocked, match="engagement"):
+        guard.check_tap(els, 900, 750)  # Subscribe
+    assert guard.check_tap(els, 900, 670).text == "...more"
+
+
+def test_guard_checks_labels_inside_the_tapped_container():
+    xml = screen(node(clickable=True, bounds=(0, 0, 500, 200), children=[
+        node(text="Comments 1.2K", bounds=(10, 10, 300, 60)),
+    ]))
+    with pytest.raises(EngagementBlocked):
+        EngagementGuard().check_tap(parse_ui_dump(xml), 50, 30)
+
+
+def test_guard_fails_closed_without_clickable_target():
+    xml = screen(node(text="just text", bounds=(0, 0, 500, 200)))
+    with pytest.raises(EngagementBlocked, match="No clickable"):
+        EngagementGuard().check_tap(parse_ui_dump(xml), 50, 30)
+
+
+@pytest.mark.parametrize("label", ["Skip ad", "No thanks", "Show transcript", "Dismiss", "...more", "Not now"])
+def test_guard_allows_navigation_controls(label):
+    xml = screen(node(text=label, clickable=True, bounds=(0, 0, 400, 100)))
+    assert EngagementGuard().check_tap(parse_ui_dump(xml), 10, 10).text == label
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["Like", "Dislike this video", "Subscribe", "Add a comment...", "Share", "Save to playlist", "Join",
+     "Super Thanks", "Report", "Turn on notifications", "Download", "Remix", "Live chat"],
+)
+def test_guard_blocks_every_engagement_label(label):
+    xml = screen(node(desc=label, clickable=True, bounds=(0, 0, 400, 100)))
+    with pytest.raises(EngagementBlocked):
+        EngagementGuard().check_tap(parse_ui_dump(xml), 10, 10)
+
+
+# ---------------------------------------------------------------- ADB controller
+class Runner:
+    def __init__(self, dump: str | None):
+        self.dump = dump
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args, timeout):
+        self.calls.append(args)
+        if "uiautomator" in args and "/dev/tty" in args:
+            out = (self.dump + "UI hierchary dumped to: /dev/tty").encode() if self.dump else b"ERROR: null root node"
+            return subprocess.CompletedProcess(args, 0, out, b"")
+        if args[-2:] == ["cat", "/sdcard/research_ui.xml"]:
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+
+    def inputs(self):
+        return [c[c.index("input"):] for c in self.calls if "input" in c]
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 100.0
+        self.slept: list[float] = []
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.slept.append(s)
+        self.t += s
+
+
+def test_adb_tap_allowed_target_runs_input_tap():
+    runner, clock = Runner(PLAYER), FakeClock()
+    dev = AdbDeviceController("h:1", runner=runner, sleep=clock.sleep, clock=clock)
+    dev.tap(900, 670)
+    assert runner.inputs() == [["input", "tap", "900", "670"]]
+
+
+def test_adb_tap_on_like_is_refused_and_never_sent():
+    runner = Runner(PLAYER)
+    dev = AdbDeviceController("h:1", runner=runner)
+    with pytest.raises(EngagementBlocked):
+        dev.tap(100, 850)
+    assert runner.inputs() == []
+
+
+def test_adb_tap_refused_when_ui_cannot_be_read():
+    runner = Runner(None)
+    dev = AdbDeviceController("h:1", runner=runner)
+    with pytest.raises(EngagementBlocked, match="unavailable"):
+        dev.tap(900, 670)
+    assert runner.inputs() == []
+    # It tried the file fallback before giving up
+    assert any(c[-2:] == ["cat", "/sdcard/research_ui.xml"] for c in runner.calls)
+
+
+def test_adb_taps_are_spaced_so_no_double_tap_is_possible():
+    runner, clock = Runner(PLAYER), FakeClock()
+    dev = AdbDeviceController("h:1", runner=runner, sleep=clock.sleep, clock=clock)
+    dev.tap(900, 670)
+    dev.tap(900, 670)
+    assert clock.slept and clock.slept[0] == pytest.approx(MIN_TAP_INTERVAL_S)
+
+
+def test_adb_swipe_rules():
+    runner = Runner(PLAYER)
+    dev = AdbDeviceController("h:1", runner=runner)
+    dev.swipe(540, 1900, 540, 900, 500)
+    assert runner.inputs() == [["input", "swipe", "540", "1900", "540", "900", "500"]]
+    with pytest.raises(EngagementBlocked):
+        dev.swipe(540, 900, 545, 905, 1500)  # effectively a long-press
+
+
+def test_adb_open_app_allowlist():
+    runner = Runner(PLAYER)
+    dev = AdbDeviceController("h:1", runner=runner)
+    dev.open_app("com.google.android.youtube")
+    assert runner.calls[-1][-6:] == ["monkey", "-p", "com.google.android.youtube", "-c",
+                                     "android.intent.category.LAUNCHER", "1"]
+    with pytest.raises(DeviceError, match="not allowed"):
+        dev.open_app("com.whatsapp")
+
+
+# ---------------------------------------------------------------- navigator
+AD = screen(
+    node(text="Ad · 0:15", bounds=(0, 0, 300, 50)),
+    node(text="Visit advertiser", clickable=True, bounds=(0, 500, 400, 560)),
+    node(text="Skip ad", clickable=True, bounds=(800, 500, 1060, 560)),
+)
+UNSKIPPABLE_AD = screen(node(text="Ad · 0:05", bounds=(0, 0, 300, 50)))
+POPUP = screen(node(text="Try YouTube Premium", bounds=(0, 0, 1080, 300)),
+               node(text="No thanks", clickable=True, bounds=(100, 400, 500, 480)))
+DESCRIPTION = screen(
+    node(text="Description", bounds=(0, 0, 1080, 100)),
+    node(text="In this video we bake bread", bounds=(0, 200, 1080, 300)),
+)
+DESCRIPTION_WITH_TRANSCRIPT = screen(
+    node(text="Description", bounds=(0, 0, 1080, 100)),
+    node(text="In this video we bake bread", bounds=(0, 200, 1080, 300)),
+    node(text="Show transcript", clickable=True, bounds=(0, 1500, 1080, 1600)),
+)
+TRANSCRIPT_1 = screen(
+    node(text="Transcript", bounds=(0, 0, 1080, 100)),
+    node(text="0:01", bounds=(0, 200, 100, 250)), node(text="today we feed the starter", bounds=(120, 200, 1080, 250)),
+    node(text="0:05", bounds=(0, 300, 100, 350)), node(text="hydration matters most", bounds=(120, 300, 1080, 350)),
+)
+TRANSCRIPT_2 = screen(
+    node(text="Transcript", bounds=(0, 0, 1080, 100)),
+    node(text="0:09", bounds=(0, 200, 100, 250)), node(text="then shape the loaf", bounds=(120, 200, 1080, 250)),
+)
+
+
+def test_navigator_skips_ads_dismisses_popups_and_reads_transcript():
+    dev = FakeDevice()
+    dev.screens = [
+        AD,                    # skip ad
+        POPUP,                 # dismiss
+        PLAYER,                # nothing more to handle
+        PLAYER,                # transcript: find "...more"
+        DESCRIPTION,           # no transcript button yet -> swipe
+        DESCRIPTION_WITH_TRANSCRIPT,
+        TRANSCRIPT_1,
+        TRANSCRIPT_2,
+        TRANSCRIPT_2,          # nothing new -> stop
+    ]
+    res = watch_and_capture(dev, URL, 60, 2, 600, sleep=NOSLEEP)
+    assert res.ads_skipped == 1 and res.popups_dismissed == 1
+    assert res.transcript == "today we feed the starter\nhydration matters most\nthen shape the loaf"
+    taps = [e for e in dev.log if e.startswith("tap")]
+    assert taps == ["tap Skip ad", "tap No thanks", "tap ...more", "tap Show transcript"]
+    assert dev.log.count("back") == 2
+    assert dev.log[-1] == "stop"
+
+
+def test_navigator_waits_out_unskippable_ads():
+    dev = FakeDevice()
+    dev.screens = [UNSKIPPABLE_AD, UNSKIPPABLE_AD, PLAYER]
+    waits = []
+    res = watch_and_capture(dev, URL, 30, 1, 600, read_transcript=False, sleep=waits.append)
+    assert waits.count(5) == 2
+    assert res.ads_skipped == 0 and len(res.frames) == 1
+
+
+def test_navigator_without_transcript_button_backs_out():
+    dev = FakeDevice()
+    dev.screens = [PLAYER, PLAYER] + [DESCRIPTION] * 4
+    res = watch_and_capture(dev, URL, 30, 1, 600, sleep=NOSLEEP)
+    assert res.transcript is None
+    assert any("Show transcript" in n for n in res.notes)
+    assert dev.log.count("back") == 1 and dev.log[-1] == "stop"
+
+
+def test_navigator_never_taps_engagement_even_if_matched():
+    """A pop-up button that is actually an engagement control is refused by the guard."""
+    tricky = screen(node(text="Subscribe", desc="Not now", clickable=True, bounds=(0, 0, 400, 100)))
+    dev = FakeDevice()
+    dev.screens = [tricky, PLAYER]
+    res = watch_and_capture(dev, URL, 30, 1, 600, read_transcript=False, sleep=NOSLEEP)
+    assert not any(e.startswith("tap") for e in dev.log)
+    assert any("engagement" in n for n in res.notes)
+
+
+def test_navigator_opens_app_when_intent_fails():
+    class Flaky(FakeDevice):
+        calls = 0
+
+        def open_video(self, url):
+            Flaky.calls += 1
+            if Flaky.calls == 1:
+                raise DeviceError("Activity not started")
+            super().open_video(url)
+
+    dev = Flaky()
+    res = watch_and_capture(dev, URL, 30, 1, 600, navigate=False, sleep=NOSLEEP)
+    assert "open_app com.google.android.youtube" in dev.log and len(res.frames) == 1

@@ -184,6 +184,10 @@ class AgentSettings(Base):
     watch_seconds_per_video: Mapped[int] = mapped_column(Integer, default=90)
     frames_per_video: Mapped[int] = mapped_column(Integer, default=4)
     max_video_minutes_to_watch: Mapped[int] = mapped_column(Integer, default=60)
+    # Guarded tap/swipe navigation: skip ads, dismiss pop-ups
+    device_navigation_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    # Open description -> "Show transcript" on the phone and read it
+    device_read_transcript: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     comment_drafts_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 

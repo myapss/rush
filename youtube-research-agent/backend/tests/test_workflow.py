@@ -71,7 +71,9 @@ def test_full_session_discovers_watches_and_decides(client, fakes, dispatcher):
         assert all(a.watched_on_device and a.frames_analysed == 4 for a in full)
     assert all(n == 4 for _, n in fakes["brain"].evaluated)
     actions = {entry.split(" ")[0] for entry in fakes["device"].log}
-    assert actions <= {"open", "screenshot", "stop", "connect"}
+    assert actions <= {"open", "screenshot", "stop", "connect", "tap", "swipe", "back"}
+    taps = [e for e in fakes["device"].log if e.startswith("tap")]
+    assert taps and all(t == "tap ...more" for t in taps)  # only navigation, never like/subscribe
     assert fakes["device"].log.count("stop") == 6
 
     data = client.get(f"/api/campaigns/{cid}").json()
@@ -85,6 +87,16 @@ def test_full_session_discovers_watches_and_decides(client, fakes, dispatcher):
     drafts = client.get(f"/api/campaigns/{cid}/drafts").json()
     assert drafts and drafts[0]["status"] == "pending"
     assert drafts[0]["video_url"].startswith("https://www.youtube.com/watch?v=")
+
+
+def test_navigation_can_be_disabled(client, fakes, dispatcher):
+    cid = create(client)
+    r = client.put(f"/api/campaigns/{cid}/settings", json={"device_navigation_enabled": False})
+    assert r.status_code == 200 and r.json()["device_navigation_enabled"] is False
+    client.post(f"/api/campaigns/{cid}/start")
+    actions = {entry.split(" ")[0] for entry in fakes["device"].log}
+    assert actions <= {"open", "screenshot", "stop", "connect"}
+    assert fakes["device"].log.count("stop") == 6
 
 
 def test_second_session_avoids_duplicates_and_rotates_queries(client, fakes, agent, clock):

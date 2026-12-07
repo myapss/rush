@@ -65,6 +65,8 @@ class SettingsIn(BaseModel):
     watch_seconds_per_video: int | None = Field(default=None, ge=10, le=600)
     frames_per_video: int | None = Field(default=None, ge=1, le=10)
     max_video_minutes_to_watch: int | None = Field(default=None, ge=1, le=600)
+    device_navigation_enabled: bool | None = None
+    device_read_transcript: bool | None = None
     comment_drafts_enabled: bool | None = None
 
     @field_validator("operating_days")
@@ -109,6 +111,8 @@ class SettingsOut(ORM):
     watch_seconds_per_video: int
     frames_per_video: int
     max_video_minutes_to_watch: int
+    device_navigation_enabled: bool
+    device_read_transcript: bool
     comment_drafts_enabled: bool
 
 

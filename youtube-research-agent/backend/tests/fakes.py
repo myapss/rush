@@ -87,6 +87,7 @@ class FakeBrain:
         self.usage = Usage()
         self.unavailable = False
         self.evaluated: list[tuple[str, int]] = []  # (video_id, frames)
+        self.transcripts: dict[str, str | None] = {}
         self.triaged: list[str] = []
 
     def _tick(self) -> None:
@@ -123,6 +124,7 @@ class FakeBrain:
     def evaluate(self, ctx, video, frames, recent, allow_comment_draft) -> VideoDecision:
         self._tick()
         self.evaluated.append((video.video_id, len(frames)))
+        self.transcripts[video.video_id] = video.transcript
         n = len(self.evaluated)
         decision = ["SAVE", "ANALYSE", "COMMENT_DRAFT", "SKIP"][n % 4]
         if decision == "COMMENT_DRAFT" and not allow_comment_draft:
@@ -148,11 +150,42 @@ class FakeBrain:
         )
 
 
+def node(text="", desc="", rid="", clickable=False, bounds=(0, 0, 1080, 2400), children=()):
+    b = f"[{bounds[0]},{bounds[1]}][{bounds[2]},{bounds[3]}]"
+    inner = "".join(children)
+    return (f'<node text="{text}" content-desc="{desc}" resource-id="{rid}" class="android.view.View" '
+            f'package="com.google.android.youtube" clickable="{str(clickable).lower()}" bounds="{b}">{inner}</node>')
+
+
+def screen(*children) -> str:
+    return "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\">" + node(
+        children=children) + "</hierarchy>"
+
+
+PLAYER = screen(
+    node(desc="Video player", clickable=True, bounds=(0, 0, 1080, 600)),
+    node(text="...more", clickable=True, bounds=(800, 650, 1000, 700)),
+    node(desc="like this video along with 1.2K other people", rid="com.google.android.youtube:id/like_button",
+         clickable=True, bounds=(0, 800, 200, 900)),
+    node(text="Subscribe", clickable=True, bounds=(800, 720, 1060, 790)),
+)
+
+
 class FakeDevice:
+    """Scripted device. `screens` is consumed one per ui_elements() call; when
+    empty, PLAYER is returned. Taps go through the real EngagementGuard."""
+
+    youtube_package = "com.google.android.youtube"
+
     def __init__(self, connected: bool = True) -> None:
+        from app.services.ui import EngagementGuard
+
         self.connected = connected
         self.fail_open = False
         self.log: list[str] = []
+        self.screens: list[str] = []
+        self.guard = EngagementGuard()
+        self._current = PLAYER
 
     def status(self) -> DeviceInfo:
         return DeviceInfo(connected=self.connected, serial="host:5555", model="Pixel", android_version="14",
@@ -162,6 +195,9 @@ class FakeDevice:
         self.log.append("connect")
         return self.status()
 
+    def open_app(self, package: str) -> None:
+        self.log.append(f"open_app {package}")
+
     def open_video(self, url: str) -> None:
         if self.fail_open:
             raise DeviceError("simulated playback failure")
@@ -170,6 +206,26 @@ class FakeDevice:
     def screenshot(self) -> bytes:
         self.log.append("screenshot")
         return PNG
+
+    def ui_elements(self):
+        from app.services.ui import parse_ui_dump
+
+        if self.screens:
+            self._current = self.screens.pop(0)
+        return parse_ui_dump(self._current)
+
+    def tap(self, x: int, y: int):
+        from app.services.ui import parse_ui_dump
+
+        target = self.guard.check_tap(parse_ui_dump(self._current), x, y)
+        self.log.append(f"tap {target.label}")
+        return target
+
+    def swipe(self, x1, y1, x2, y2, duration_ms=400) -> None:
+        self.log.append("swipe")
+
+    def press_back(self) -> None:
+        self.log.append("back")
 
     def stop_playback(self) -> None:
         self.log.append("stop")

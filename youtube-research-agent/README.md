@@ -17,15 +17,19 @@ and optional keywords. It then runs on a schedule:
 
 > **Research only.** The agent never posts comments, likes, subscribes or
 > performs any other engagement. Comment drafts are suggestions for a human to
-> review and, if they choose, post by hand. The device controller has no tap,
-> swipe or typing capability at all (see [docs/DEVICEFARM.md](docs/DEVICEFARM.md)).
+> review and, if they choose, post by hand. The phone can open the YouTube app,
+> tap and swipe, but only to navigate for research (skip ads, close pop-ups,
+> open the description and transcript). Every tap is checked against the live
+> screen and refused if it lands on like, subscribe, comment, share, save or
+> any other engagement control; there is no typing at all
+> (see [docs/DEVICEFARM.md](docs/DEVICEFARM.md)).
 
 ## Integration status (read this first)
 
 | Integration | Status |
 |---|---|
 | PostgreSQL, Redis, Celery worker and beat, FastAPI, dashboard | Tested together (local services and `docker compose`). |
-| Research workflow (discovery, de-duplication, triage, watching, decisions, drafts, limits, schedule, pause/stop, error recovery) | Tested end to end against real PostgreSQL, with simulated YouTube, Claude and device (39 tests). |
+| Research workflow (discovery, de-duplication, triage, watching, decisions, drafts, limits, schedule, pause/stop, error recovery) | Tested end to end against real PostgreSQL, with simulated YouTube, Claude and device (73 tests). |
 | Claude API | Request shape verified against the SDK with a mocked HTTP transport. **Not exercised against the live API** (no key in the build environment). |
 | YouTube Data API v3 | Client verified with a mocked HTTP transport (params, quota accounting, retries, quota errors). **Not exercised against the live API** (no key). |
 | DeviceFarm.io phone | **Not tested on a real device.** Uses standard ADB from DeviceFarm's Automation add-on; DeviceFarm's REST/MCP endpoints could not be confirmed and are not used. Details: [docs/DEVICEFARM.md](docs/DEVICEFARM.md). |

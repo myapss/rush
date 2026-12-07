@@ -7,7 +7,8 @@ import pytest
 
 from app.models import AgentSettings
 from app.agent.schedule import DailyUsage, can_discover, limit_reached, within_operating_hours
-from app.services.device import AdbDeviceController, DeviceError, DeviceUnavailable, watch_and_capture
+from app.services.device import AdbDeviceController, DeviceError, DeviceUnavailable
+from app.services.navigator import watch_and_capture
 from app.services.youtube import (
     YouTubeDataAPI,
     YouTubeQuotaExceeded,
@@ -136,10 +137,13 @@ def test_adb_only_opens_youtube_watch_urls():
         dev.open_video("https://evil.example/watch?v=abcdefghijk")
 
 
-def test_adb_controller_has_no_engagement_surface():
-    """No tap/swipe/text/arbitrary-shell API exists, so engagement actions are impossible."""
+def test_adb_controller_has_no_text_input_or_free_shell():
+    """Gestures exist (guarded); typing and arbitrary shell commands do not."""
     public = {name for name in dir(AdbDeviceController) if not name.startswith("_")}
-    assert public == {"connect", "status", "ensure_connected", "open_video", "screenshot", "stop_playback"}
+    assert public == {
+        "connect", "status", "ensure_connected", "open_app", "open_video", "screenshot",
+        "ui_elements", "tap", "swipe", "press_back", "stop_playback",
+    }
 
 
 def test_adb_connect_failure_and_login_command():
@@ -158,13 +162,15 @@ def test_adb_not_configured():
 
 def test_watch_and_capture_bounds_and_always_stops():
     dev = FakeDevice()
-    frames = watch_and_capture(dev, "https://www.youtube.com/watch?v=abcdefghijk", 90, 4, 600, sleep=lambda s: None)
-    assert len(frames) == 4 and frames[-1].at_second <= 90
-    assert frames[0].jpeg[:2] == b"\xff\xd8"  # converted to JPEG
+    res = watch_and_capture(dev, "https://www.youtube.com/watch?v=abcdefghijk", 90, 4, 600,
+                            read_transcript=False, sleep=lambda s: None)
+    assert len(res.frames) == 4 and res.frames[-1].at_second <= 90
+    assert res.frames[0].jpeg[:2] == b"\xff\xd8"  # converted to JPEG
     assert dev.log[-1] == "stop"
     # Short video: window shrinks to the video length
-    frames = watch_and_capture(dev, "https://www.youtube.com/watch?v=abcdefghijk", 90, 3, 20, sleep=lambda s: None)
-    assert frames[-1].at_second <= 20
+    res = watch_and_capture(dev, "https://www.youtube.com/watch?v=abcdefghijk", 90, 3, 20,
+                            navigate=False, sleep=lambda s: None)
+    assert res.frames[-1].at_second <= 20
 
     class Boom(FakeDevice):
         def screenshot(self):

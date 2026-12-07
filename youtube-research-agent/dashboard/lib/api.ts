@@ -47,6 +47,8 @@ export interface AgentSettings {
   watch_seconds_per_video: number;
   frames_per_video: number;
   max_video_minutes_to_watch: number;
+  device_navigation_enabled: boolean;
+  device_read_transcript: boolean;
   comment_drafts_enabled: boolean;
 }
 

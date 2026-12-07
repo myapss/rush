@@ -36,7 +36,8 @@ from app.services.claude import (
     ResearchBrain,
     VideoForReview,
 )
-from app.services.device import DeviceController, DeviceError, Frame, watch_and_capture
+from app.services.device import DeviceController, DeviceError, Frame
+from app.services.navigator import watch_and_capture
 from app.services.youtube import (
     VideoInfo,
     YouTubeClient,
@@ -466,32 +467,38 @@ class ResearchAgent:
                 self._check_running(db, campaign)
                 frames: list[Frame] = []
                 watched_seconds = 0
+                device_transcript: str | None = None
                 if (
                     device_ok
                     and watch_budget > 0
                     and (video.duration_seconds or 0) <= settings.max_video_minutes_to_watch * 60
                 ):
                     try:
-                        frames = watch_and_capture(
+                        watch = watch_and_capture(
                             self.device,  # type: ignore[arg-type]
                             watch_url(video.youtube_video_id),
                             settings.watch_seconds_per_video,
                             settings.frames_per_video,
                             video.duration_seconds,
+                            navigate=settings.device_navigation_enabled,
+                            read_transcript=settings.device_read_transcript,
                             sleep=self.sleep,
                         )
-                        watched_seconds = frames[-1].at_second if frames else 0
+                        frames = watch.frames
+                        watched_seconds = watch.watched_seconds
+                        device_transcript = watch.transcript
                         watch_budget -= 1
                         activity.record(
-                            db, "watched", f"Watched '{video.title}' on device for ~{watched_seconds}s, "
-                            f"{len(frames)} frames captured", campaign_id=campaign_id, session_id=session_id,
+                            db, "watched", f"Watched '{video.title}' on device for ~{watched_seconds}s: "
+                            f"{watch.summary()}", campaign_id=campaign_id, session_id=session_id,
+                            data={"notes": watch.notes[:10], "ads_skipped": watch.ads_skipped},
                         )
                     except DeviceError as exc:
                         device_ok = False
                         self._mark_device(db, DeviceStatus.ERROR, str(exc))
                         activity.record(db, "device_error", f"Playback failed, continuing without device: {exc}",
                                         campaign_id=campaign_id, session_id=session_id, level="warning")
-                transcript = fetch_transcript(video.youtube_video_id, self.transcript_provider)
+                transcript = fetch_transcript(video.youtube_video_id, self.transcript_provider) or device_transcript
                 recent = self._recent_research(db, campaign_id)
                 try:
                     d = self.brain.evaluate(

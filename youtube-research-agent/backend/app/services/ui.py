@@ -1,0 +1,149 @@
+"""Android UI hierarchy parsing and the engagement guard.
+
+The device can tap and swipe, which is needed for research navigation
+(skipping ads, dismissing pop-ups, opening the description and transcript).
+The same gestures could also like, subscribe or comment, so every tap goes
+through `EngagementGuard`. The guard reads the live UI hierarchy (from
+`uiautomator dump`), finds the element under the tap point and refuses the
+tap if that element or anything inside it looks like an engagement control.
+It fails closed: if the hierarchy cannot be read, or no clickable element is
+under the point, the tap is refused.
+"""
+
+from __future__ import annotations
+
+import re
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+
+_BOUNDS = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
+
+# Matched case-insensitively against text, content-desc and resource-id of the
+# tapped element and all of its descendants. Deliberately broad: a false
+# positive only means a navigation step is skipped.
+ENGAGEMENT_PATTERNS = re.compile(
+    r"like|subscri|comment|repl(y|ies)|\bpost\b|send|share|remix|save|playlist|download|"
+    r"\bjoin\b|member|super ?thanks|donat|\btip\b|notification|\bbell\b|report|flag|chat|"
+    r"follow|vote|\brate\b|rating|clip|\bbuy\b|shop|add to|\bcast\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class UiElement:
+    text: str
+    desc: str
+    resource_id: str
+    class_name: str
+    package: str
+    clickable: bool
+    bounds: tuple[int, int, int, int]
+    children: list[UiElement] = field(default_factory=list)
+    parent: UiElement | None = field(default=None, repr=False)
+
+    @property
+    def label(self) -> str:
+        return " ".join(x for x in (self.text, self.desc, self.resource_id) if x)
+
+    @property
+    def center(self) -> tuple[int, int]:
+        x1, y1, x2, y2 = self.bounds
+        return (x1 + x2) // 2, (y1 + y2) // 2
+
+    @property
+    def area(self) -> int:
+        x1, y1, x2, y2 = self.bounds
+        return max(0, x2 - x1) * max(0, y2 - y1)
+
+    def contains(self, x: int, y: int) -> bool:
+        x1, y1, x2, y2 = self.bounds
+        return x1 <= x < x2 and y1 <= y < y2
+
+    def walk(self):
+        yield self
+        for c in self.children:
+            yield from c.walk()
+
+
+def extract_xml(raw: str) -> str | None:
+    start = raw.find("<?xml")
+    if start < 0:
+        start = raw.find("<hierarchy")
+    end = raw.rfind("</hierarchy>")
+    if start < 0 or end < 0:
+        return None
+    return raw[start : end + len("</hierarchy>")]
+
+
+def parse_ui_dump(raw: str) -> list[UiElement]:
+    """Return all nodes (flattened, document order) from a uiautomator dump."""
+    xml = extract_xml(raw)
+    if xml is None:
+        raise ValueError("no UI hierarchy in uiautomator output")
+    root = ET.fromstring(xml)
+    out: list[UiElement] = []
+
+    def build(node: ET.Element, parent: UiElement | None) -> None:
+        m = _BOUNDS.match(node.get("bounds", ""))
+        el = UiElement(
+            text=node.get("text", "") or "",
+            desc=node.get("content-desc", "") or "",
+            resource_id=node.get("resource-id", "") or "",
+            class_name=node.get("class", "") or "",
+            package=node.get("package", "") or "",
+            clickable=node.get("clickable") == "true",
+            bounds=tuple(int(v) for v in m.groups()) if m else (0, 0, 0, 0),  # type: ignore[arg-type]
+            parent=parent,
+        )
+        if parent is not None:
+            parent.children.append(el)
+        out.append(el)
+        for child in node.findall("node"):
+            build(child, el)
+
+    for top in root.findall("node"):
+        build(top, None)
+    return out
+
+
+def find(elements: list[UiElement], pattern: str, clickable_only: bool = True) -> UiElement | None:
+    rx = re.compile(pattern, re.IGNORECASE)
+    for el in elements:
+        if clickable_only and not el.clickable:
+            continue
+        if rx.search(el.text) or rx.search(el.desc):
+            return el
+    return None
+
+
+def clickable_target(elements: list[UiElement], x: int, y: int) -> UiElement | None:
+    """The smallest clickable element under (x, y), or the clickable ancestor
+    of the smallest element there."""
+    hits = [e for e in elements if e.contains(x, y) and e.area > 0]
+    if not hits:
+        return None
+    hits.sort(key=lambda e: e.area)
+    for el in hits:
+        node: UiElement | None = el
+        while node is not None:
+            if node.clickable:
+                return node
+            node = node.parent
+    return None
+
+
+class EngagementBlocked(Exception):
+    pass
+
+
+class EngagementGuard:
+    def check_tap(self, elements: list[UiElement], x: int, y: int) -> UiElement:
+        target = clickable_target(elements, x, y)
+        if target is None:
+            raise EngagementBlocked(f"No clickable element at ({x},{y}); tap refused")
+        for node in target.walk():
+            if ENGAGEMENT_PATTERNS.search(node.label):
+                raise EngagementBlocked(
+                    f"Tap at ({x},{y}) refused: target looks like an engagement control ({node.label[:80]!r})"
+                )
+        return target

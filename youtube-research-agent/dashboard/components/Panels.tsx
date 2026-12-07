@@ -484,6 +484,23 @@ export function SettingsPanel({
       <label className="check">
         <input
           type="checkbox"
+          checked={form.device_navigation_enabled}
+          onChange={(e) => setForm({ ...form, device_navigation_enabled: e.target.checked })}
+        />
+        Let the phone tap and swipe to skip ads and close pop-ups (like, subscribe, comment and share are always blocked)
+      </label>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={form.device_read_transcript}
+          disabled={!form.device_navigation_enabled}
+          onChange={(e) => setForm({ ...form, device_read_transcript: e.target.checked })}
+        />
+        Open the description and read the video&apos;s transcript on the phone
+      </label>
+      <label className="check">
+        <input
+          type="checkbox"
           checked={form.comment_drafts_enabled}
           onChange={(e) => setForm({ ...form, comment_drafts_enabled: e.target.checked })}
         />
