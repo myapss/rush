@@ -215,7 +215,12 @@ class ClaudeResearchBrain:
         server_fallbacks: bool = True,
         client: anthropic.Anthropic | None = None,
     ) -> None:
-        self.client = client or anthropic.Anthropic()
+        if client is None:
+            from app.config import get_settings
+
+            key = get_settings().anthropic_api_key
+            client = anthropic.Anthropic(api_key=key) if key else anthropic.Anthropic()
+        self.client = client
         self.model = model
         self.effort = effort
         self.server_fallbacks = server_fallbacks

@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -24,7 +24,11 @@ class Settings(BaseSettings):
     # --- Claude ---------------------------------------------------------
     # The SDK also reads ANTHROPIC_API_KEY on its own; it is listed here so
     # the status endpoint can report whether it is configured.
-    anthropic_api_key: str | None = None
+    # RESEARCH_ANTHROPIC_API_KEY is accepted too, for hosts that reserve or
+    # strip ANTHROPIC_API_KEY (e.g. some managed agent sandboxes).
+    anthropic_api_key: str | None = Field(
+        default=None, validation_alias=AliasChoices("ANTHROPIC_API_KEY", "RESEARCH_ANTHROPIC_API_KEY")
+    )
     claude_model: str = "claude-opus-5-5"
     # low | medium | high | xhigh | max
     claude_effort: str = "medium"

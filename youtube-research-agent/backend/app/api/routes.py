@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -74,7 +73,7 @@ def status(db: Session = Depends(get_db)) -> dict:
     device = db.scalars(select(DeviceConnection).order_by(DeviceConnection.id)).first()
     return {
         "integrations": {
-            "claude_configured": bool(s.anthropic_api_key or os.environ.get("ANTHROPIC_API_KEY")),
+            "claude_configured": bool(s.anthropic_api_key),
             "claude_model": s.claude_model,
             "youtube_configured": bool(s.youtube_api_key),
             "device_configured": bool(s.device_adb_address),
