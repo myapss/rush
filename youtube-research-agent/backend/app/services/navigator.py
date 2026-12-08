@@ -217,11 +217,17 @@ def watch_and_capture(
         elapsed = lead_in
         if navigate:
             handle_interruptions(device, result, sleep)
+        failures = 0
         for i in range(frames):
             try:
                 result.frames.append(Frame(at_second=elapsed, jpeg=to_jpeg(device.screenshot())))
+                failures = 0
             except DeviceError as exc:
                 log.warning("frame %d capture failed: %s", i, exc)
+                failures += 1
+                if failures >= 2:
+                    # The phone has gone away (e.g. stopped): do not sit out the window.
+                    raise DeviceError(f"phone stopped responding while watching: {exc}") from exc
             if i < frames - 1:
                 sleep(interval)
                 elapsed += interval

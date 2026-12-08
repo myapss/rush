@@ -359,3 +359,19 @@ def test_open_from_search_taps_the_wanted_video_only():
     assert not open_from_search(dev, "levain", "Feeding a levain", res, sleep=NOSLEEP)
     assert not res.opened_from_search and "back" in dev.log
     assert any("the list moved" in n for n in res.notes)
+
+
+def test_watch_stops_when_the_phone_goes_away():
+    from app.services.navigator import watch_and_capture
+
+    dev = FakeDevice()
+    slept = []
+
+    def gone():
+        raise DeviceError("device_unreachable")
+
+    dev.screenshot = gone
+    with pytest.raises(DeviceError, match="stopped responding"):
+        watch_and_capture(dev, "https://www.youtube.com/watch?v=abc", 1800, 6, 2400, navigate=False,
+                          sleep=slept.append)
+    assert sum(slept) < 1800 and dev.log[-1] == "stop"
