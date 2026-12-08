@@ -354,3 +354,64 @@ class FallbackDeviceController:
         # open_app, open_video, screenshot, ui_elements, tap, swipe,
         # press_back, type_search, stop_playback
         return getattr(self.active, name)
+
+
+class LazyPhoneDevice:
+    """Starts the DeviceFarm phone only when the run first needs it (a
+    status check before searching in the app or watching), then behaves as
+    the ADB-first `FallbackDeviceController`. `close()` stops the phone if it
+    was started. A run that never touches the phone costs no phone minutes."""
+
+    def __init__(
+        self,
+        power: PhonePower,
+        build: Callable[[str | None], Any],
+        on_event: Callable[[str, str, str], None] | None = None,
+    ) -> None:
+        self._power = power
+        self._build = build
+        self._on_event = on_event or (lambda event, message, level: None)
+        self._device: Any = None
+        self._failed: str | None = None
+        self._entered = False
+
+    def _ensure(self):
+        if self._device is not None:
+            return self._device
+        if self._failed is not None:
+            raise DeviceUnavailable(self._failed)
+        self._entered = True
+        self._on_event("device_power", "Starting the phone for this run", "info")
+        address = self._power.__enter__()
+        if not self._power.running:
+            self._failed = f"Phone could not be started: {self._power.error}"
+            self._on_event("device_power", f"{self._failed}; continuing without it", "warning")
+            raise DeviceUnavailable(self._failed)
+        self._device = self._build(address)
+        self._on_event("device_power", "Phone started (it is stopped when the run ends)", "info")
+        return self._device
+
+    @property
+    def started(self) -> bool:
+        return self._device is not None
+
+    def status(self) -> DeviceInfo:
+        try:
+            return self._ensure().status()
+        except DeviceUnavailable as exc:
+            return DeviceInfo(connected=False, serial=self._power.phone.phone_id, detail=str(exc))
+
+    def connect(self) -> DeviceInfo:
+        return self._ensure().ensure_connected()
+
+    def ensure_connected(self) -> DeviceInfo:
+        return self._ensure().ensure_connected()
+
+    def close(self) -> None:
+        if self._entered:
+            self._power.__exit__(None, None, None)
+
+    def __getattr__(self, name: str):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(self._ensure(), name)

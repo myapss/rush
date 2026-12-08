@@ -6,7 +6,9 @@ This document says plainly what is known, what was tested, and what was not.
 
 Set `DEVICEFARM_API_KEY` and `DEVICEFARM_PHONE_ID` (find the id with
 `GET https://devicefarm.io/api/v1/phones`, or ask Claude with the DeviceFarm
-connector). For every research run and sample analysis the worker then:
+connector). For every research run and sample analysis the worker then, **only when the
+run first needs the phone** (searching in the app, or watching a video Claude
+selected; a run with nothing to do on the phone never starts it):
 
 1. starts the phone with `max_minutes = DEVICEFARM_MAX_MINUTES` (DeviceFarm
    stops it at that deadline even if the worker crashes),

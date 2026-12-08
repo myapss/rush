@@ -307,8 +307,19 @@ def run_now(campaign_id: int, db: Session = Depends(get_db), dispatcher: Dispatc
     c = _campaign(db, campaign_id)
     if c.status != CampaignStatus.RUNNING:
         raise HTTPException(409, "Start or resume the agent first")
+    from app.services import progress
+
+    progress.set_state(c.id, "queued", "Waiting for the worker to pick up the run")
     dispatcher.run_session(c.id, "manual")
     return {"queued": True}
+
+
+@router.get("/campaigns/{campaign_id}/progress")
+def run_progress(campaign_id: int, db: Session = Depends(get_db)) -> dict | None:
+    from app.services import progress
+
+    _campaign(db, campaign_id)
+    return progress.get(campaign_id)
 
 
 # --------------------------------------------------------------------------

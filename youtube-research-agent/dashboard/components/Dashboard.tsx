@@ -236,6 +236,49 @@ function DeviceCard({ device, onCheck }: { device: Device | null; onCheck: () =>
   );
 }
 
+type Progress = { state: "queued" | "running" | "finished"; message: string; at: string; started_at: string } | null;
+
+const PROGRESS_LABEL: Record<string, [string, string]> = {
+  queued: ["warning", "Queued"],
+  running: ["good", "Running now"],
+  finished: ["neutral", "Last run"],
+};
+
+/** What the current run is doing, updated every 3 s. */
+function RunProgress({ campaignId }: { campaignId: number }) {
+  const [p, setP] = useState<Progress>(null);
+
+  useEffect(() => {
+    let stopped = false;
+    const load = async () => {
+      try {
+        const next = await api<Progress>(`/campaigns/${campaignId}/progress`);
+        if (!stopped) setP(next);
+      } catch {
+        /* the status banner already reports a backend problem */
+      }
+    };
+    load();
+    const t = setInterval(load, SCREEN_POLL_MS);
+    return () => {
+      stopped = true;
+      clearInterval(t);
+    };
+  }, [campaignId]);
+
+  if (!p) return null;
+  const [kind, label] = PROGRESS_LABEL[p.state] ?? ["neutral", p.state];
+  return (
+    <div className="progress-line" aria-live="polite">
+      <StatusPill kind={kind} label={label} />
+      <span className="small">{p.message}</span>
+      <span className="small muted">
+        {p.state === "finished" ? `finished ${when(p.at)}` : `since ${when(p.started_at)}`}
+      </span>
+    </div>
+  );
+}
+
 type ScreenInfo = { captured_at: string; transport: string | null } | null;
 
 const SCREEN_POLL_MS = 3_000;
@@ -326,6 +369,7 @@ function AgentCard({
         )}
       </div>
       {c.agent_state_detail && <p className="small">{c.agent_state_detail}</p>}
+      <RunProgress campaignId={c.id} />
       <p className="small muted">Last session finished: {when(c.last_session_finished_at)}</p>
       <div className="buttons">
         <button disabled={busy || !(c.status === "idle" || c.status === "stopped")} onClick={post("start")}>

@@ -31,4 +31,8 @@ def record(
     getattr(log, "warning" if level == "warning" else "error" if level == "error" else "info")(
         "[campaign=%s session=%s] %s: %s", campaign_id, session_id, event, message
     )
+    if campaign_id is not None:
+        from app.services import progress
+
+        progress.note(campaign_id, message)
     return entry

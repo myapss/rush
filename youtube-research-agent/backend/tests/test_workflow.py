@@ -473,3 +473,32 @@ def test_phone_screen_panel_serves_latest_screenshot(client):
     assert resp.status_code == 200 and resp.headers["content-type"] == "image/jpeg"
     assert max(Image.open(io.BytesIO(resp.content)).size) == 720
     live_screen._redis().delete(live_screen.IMAGE_KEY, live_screen.META_KEY)
+
+
+def test_run_progress_queued_running_finished(client, fakes):
+    from app.services import progress
+
+    cid = create(client)
+    progress._redis().delete(progress._key(cid))
+    assert client.get(f"/api/campaigns/{cid}/progress").json() is None
+    client.post(f"/api/campaigns/{cid}/start")
+    assert client.post(f"/api/campaigns/{cid}/run-now").status_code == 202
+    p = client.get(f"/api/campaigns/{cid}/progress").json()
+    assert p["state"] in ("queued", "running")  # the test dispatcher may run inline
+
+    progress.set_state(cid, "running", "Run started")
+    from app.agent import activity
+    from app.db import session_scope
+
+    with session_scope() as db:
+        activity.record(db, "search", "Searched 'x' in the YouTube app", campaign_id=cid)
+    p = client.get(f"/api/campaigns/{cid}/progress").json()
+    assert p["state"] == "running" and "YouTube app" in p["message"]
+
+    progress.finish(cid)
+    p = client.get(f"/api/campaigns/{cid}/progress").json()
+    assert p["state"] == "finished" and "YouTube app" in p["message"]
+    with session_scope() as db:  # activity after the run does not reopen it
+        activity.record(db, "agent_state", "later", campaign_id=cid)
+    assert client.get(f"/api/campaigns/{cid}/progress").json()["state"] == "finished"
+    progress._redis().delete(progress._key(cid))

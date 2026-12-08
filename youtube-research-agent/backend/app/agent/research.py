@@ -602,7 +602,9 @@ class ResearchAgent:
                 .limit(budget)
             ).all()
             ctx = self._context(db, campaign)
-            device_ok = settings.watch_enabled and self.device is not None and self._device_ready(db)
+            # None = not checked yet. The phone is only checked (and, with
+            # DeviceFarm power, started) when a video actually qualifies.
+            device_ok: bool | None = None if (settings.watch_enabled and self.device is not None) else False
             # Keep a session's total watching inside the stale-session timeout.
             watch_time_left = max(600, (get_settings().session_stale_after_minutes - 20) * 60)
             max_watch = settings.max_video_minutes_to_watch * 60
@@ -613,10 +615,11 @@ class ResearchAgent:
                 watched_seconds = 0
                 device_transcript: str | None = None
                 if (
-                    device_ok
+                    device_ok is not False
                     and watch_budget > 0
                     and (video.duration_seconds or 0) <= max_watch
                     and (window := self._watch_window(settings, video.duration_seconds)) <= watch_time_left
+                    and (device_ok := self._device_ready(db) if device_ok is None else device_ok)
                 ):
                     try:
                         watch = watch_and_capture(

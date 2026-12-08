@@ -160,3 +160,11 @@ th { color: var(--muted); font-weight: 500; }
   border-radius: 12px;
   border: 1px solid var(--line);
 }
+
+.progress-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 8px 0;
+}

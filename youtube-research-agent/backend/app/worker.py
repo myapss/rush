@@ -14,6 +14,8 @@ from app.config import get_settings
 from app.db import session_scope
 from app.models import DeviceConnection, DeviceStatus, utcnow
 from app.services.device import DeviceError
+from app.services import progress
+from app.services.devicefarm import LazyPhoneDevice
 from app.services.youtube import YouTubeError
 
 log = logging.getLogger(__name__)
@@ -60,11 +62,17 @@ def run_research_session(self, campaign_id: int, trigger: str = "schedule") -> i
     lock = _redis().lock(DEVICE_LOCK, timeout=LOCK_TIMEOUT, blocking=False)
     if not lock.acquire():
         log.info("Device busy; skipping session for campaign %s", campaign_id)
+        progress.finish(campaign_id, "Skipped: another run is still in progress")
         return None
+    progress.set_state(campaign_id, "running", "Run started")
     try:
         with _phone_for_run(campaign_id) as run:
             return _agent_for(run).run_session(campaign_id, trigger)
+    except Exception as exc:
+        progress.finish(campaign_id, f"Run failed: {exc}")
+        raise
     finally:
+        progress.finish(campaign_id)
         try:
             lock.release()
         except redis.exceptions.LockError:
@@ -77,55 +85,41 @@ def analyse_sample(sample_id: int) -> bool:
         return _agent_for(run).analyse_sample(sample_id)
 
 
-class _NoPower:
-    running = False
-
-    def __enter__(self):
-        return None
-
-    def __exit__(self, *exc_info):
-        return None
-
-
 class _phone_for_run:
-    """Starts the DeviceFarm phone for one run and stops it afterwards, when
-    DEVICEFARM_API_KEY and DEVICEFARM_PHONE_ID are set. Otherwise a no-op and
-    the fixed DEVICE_ADB_ADDRESS is used."""
+    """In DeviceFarm power mode, gives the run a phone that starts only on
+    first use (LazyPhoneDevice) and is stopped when the run ends. Otherwise a
+    no-op, and the fixed DEVICE_ADB_ADDRESS is used."""
 
     def __init__(self, campaign_id: int | None) -> None:
         self.campaign_id = campaign_id
-        self.power = runtime.build_phone_power() or _NoPower()
+        self.device = None
 
     def __enter__(self) -> "_phone_for_run":
-        self.address = self.power.__enter__()
-        self.running = bool(getattr(self.power, "running", False))
-        error = getattr(self.power, "error", None)
-        if error:
-            with session_scope() as db:
-                activity.record(db, "device_power", f"Phone could not be started; continuing without it: {error}",
-                                campaign_id=self.campaign_id, level="warning")
-        elif getattr(self.power, "started", False):
-            with session_scope() as db:
-                activity.record(db, "device_power", "Phone started for this run (it is stopped when the run ends)",
-                                campaign_id=self.campaign_id)
+        power = runtime.build_phone_power()
+        if power is not None:
+            self.device = LazyPhoneDevice(
+                power,
+                lambda address: runtime.build_fallback_device(address, on_switch=self.note_switch),
+                on_event=self.note,
+            )
         return self
 
-    def note_switch(self, reason: str) -> None:
+    def note(self, event: str, message: str, level: str = "info") -> None:
         with session_scope() as db:
-            activity.record(db, "device_transport",
-                            f"ADB unavailable ({reason[:200]}); using DeviceFarm's HTTPS API for this run",
-                            campaign_id=self.campaign_id, level="warning")
+            activity.record(db, event, message, campaign_id=self.campaign_id, level=level)
+
+    def note_switch(self, reason: str) -> None:
+        self.note("device_transport", f"ADB unavailable ({reason[:200]}); using DeviceFarm's HTTPS API",
+                  "warning")
 
     def __exit__(self, *exc_info) -> None:
-        self.power.__exit__(*exc_info)
+        if self.device is not None:
+            self.device.close()
 
 
-def _agent_for(run: "_phone_for_run"):
+def _agent_for(run: _phone_for_run):
     if runtime.devicefarm_enabled():
-        if not run.running:
-            return runtime.build_agent(static_device=False)  # no phone this run
-        device = runtime.build_fallback_device(run.address, on_switch=run.note_switch)
-        return runtime.build_agent(static_device=False, device=device)
+        return runtime.build_agent(static_device=False, device=run.device)
     return runtime.build_agent()
 
 

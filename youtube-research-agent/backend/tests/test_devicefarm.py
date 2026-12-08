@@ -148,3 +148,49 @@ def test_rate_limit_is_waited_out():
     farm = FakeFarm(status="running", busy_first=2)
     with PhonePower(phone(farm), max_minutes=10) as address:
         assert address == "1.2.3.4:27064"
+
+
+def test_lazy_phone_is_not_started_when_unused():
+    from app.services.devicefarm import LazyPhoneDevice
+
+    farm = FakeFarm()
+    lazy = LazyPhoneDevice(PhonePower(phone(farm), 10), build=lambda addr: None)
+    lazy.close()
+    assert farm.calls == []
+
+
+def test_lazy_phone_starts_on_first_use_and_stops_on_close():
+    from app.services.device import DeviceInfo
+    from app.services.devicefarm import LazyPhoneDevice
+
+    class Dev:
+        def __init__(self, addr):
+            self.addr = addr
+
+        def status(self):
+            return DeviceInfo(connected=True, serial=self.addr)
+
+        def screenshot(self):
+            return b"png"
+
+    farm = FakeFarm()
+    events = []
+    lazy = LazyPhoneDevice(PhonePower(phone(farm), 10), build=Dev, on_event=lambda *a: events.append(a[1]))
+    assert lazy.status().serial == "1.2.3.4:27064"
+    assert lazy.screenshot() == b"png"
+    assert sum(1 for c in farm.calls if c[1] == "/start") == 1
+    lazy.close()
+    assert farm.status == "stopped"
+    assert events[0].startswith("Starting the phone") and events[1].startswith("Phone started")
+
+
+def test_lazy_phone_that_cannot_start_reports_and_is_not_retried():
+    from app.services.devicefarm import LazyPhoneDevice
+
+    farm = FakeFarm(fail_start=True)
+    lazy = LazyPhoneDevice(PhonePower(phone(farm), 10), build=lambda addr: None)
+    assert lazy.status().connected is False
+    assert lazy.status().connected is False
+    assert sum(1 for c in farm.calls if c[1] == "/start") == 1
+    lazy.close()
+    assert farm.calls[-1][:2] == ("POST", "/stop")
