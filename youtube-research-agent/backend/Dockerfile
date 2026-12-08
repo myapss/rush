@@ -19,4 +19,6 @@ RUN useradd --create-home app && chown -R app /app
 USER app
 
 EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# PORT is injected by hosts such as Railway. Set HOST=:: there: Railway's
+# private network can be IPv6-only. Docker Compose keeps the IPv4 default.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host ${HOST:-0.0.0.0} --port ${PORT:-8000}"]

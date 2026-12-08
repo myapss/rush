@@ -1,0 +1,11 @@
+# Railway service "beat" (scheduler). Root directory: /youtube-research-agent/backend
+# Config file path: /youtube-research-agent/backend/railway.beat.toml
+# Run exactly one replica, or scheduled runs fire twice.
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+watchPatterns = ["/youtube-research-agent/backend/**"]
+
+[deploy]
+startCommand = "celery -A app.worker.celery_app beat --loglevel=info --schedule /tmp/celerybeat-schedule"
+restartPolicyType = "ALWAYS"

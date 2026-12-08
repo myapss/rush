@@ -122,6 +122,11 @@ prompt is prompt-cached.
 * Optional: a DeviceFarm.io phone running Android 11 or later with the
   **Automation add-on** (ADB) enabled.
 
+## Deploy online (Railway)
+
+To run everything in the cloud with a password-protected dashboard URL, follow
+[docs/DEPLOY_RAILWAY.md](docs/DEPLOY_RAILWAY.md).
+
 ## Installation with Docker (recommended)
 
 ```bash

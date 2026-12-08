@@ -1,0 +1,11 @@
+# Railway service "worker". Root directory: /youtube-research-agent/backend
+# Config file path: /youtube-research-agent/backend/railway.worker.toml
+# Run exactly one replica: there is one research phone (concurrency=1).
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+watchPatterns = ["/youtube-research-agent/backend/**"]
+
+[deploy]
+startCommand = "celery -A app.worker.celery_app worker --loglevel=info --concurrency=1"
+restartPolicyType = "ALWAYS"

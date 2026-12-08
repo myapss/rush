@@ -264,3 +264,12 @@ def test_claude_request_shape_and_refusal(monkeypatch):
     reply["stop_reason"] = "refusal"
     with pytest.raises(ClaudeRefusal):
         brain.analyse_sample(video, "niche", [])
+
+
+def test_database_url_gets_psycopg_driver():
+    from app.config import Settings
+
+    for raw in ("postgres://u:p@h:5432/db", "postgresql://u:p@h:5432/db"):
+        assert Settings(database_url=raw).database_url == "postgresql+psycopg://u:p@h:5432/db"
+    kept = "postgresql+psycopg://u:p@h/db"
+    assert Settings(database_url=kept).database_url == kept
