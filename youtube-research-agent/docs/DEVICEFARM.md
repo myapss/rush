@@ -2,6 +2,32 @@
 
 This document says plainly what is known, what was tested, and what was not.
 
+## 0. Automatic start and stop (recommended)
+
+Set `DEVICEFARM_API_KEY` and `DEVICEFARM_PHONE_ID` (find the id with
+`GET https://devicefarm.io/api/v1/phones`, or ask Claude with the DeviceFarm
+connector). For every research run and sample analysis the worker then:
+
+1. starts the phone with `max_minutes = DEVICEFARM_MAX_MINUTES` (DeviceFarm
+   stops it at that deadline even if the worker crashes),
+2. waits until it is running, turns ADB on and reads `host:port` (it can
+   change on every boot, so `DEVICE_ADB_ADDRESS` is not used),
+3. runs the research, then
+4. stops the phone, also when the run fails. A phone that was already running
+   before the run (for example opened from the dashboard) is left running.
+
+If the phone cannot be started (for example no runtime minutes left), the run
+continues with the YouTube Data API only and the activity log says why. The
+5-minute health check only reads the phone's power state; it never starts it.
+
+Routes used (`Authorization: Bearer <key>`, base `https://devicefarm.io/api/v1`),
+taken from DeviceFarm's official connector package: `GET /phones/{id}`,
+`POST /phones/{id}/start`, `POST /phones/{id}/stop`, `PUT /phones/{id}/adb`,
+`GET /phones/{id}/adb`. Code: `backend/app/services/devicefarm.py`.
+
+Verified on 2026-12-08: a Railway worker connected over ADB to a DeviceFarm
+Android 14 phone with only `adb connect host:port` (no login command).
+
 ## 1. What could be confirmed about DeviceFarm.io
 
 The DeviceFarm.io website and dashboard (`devicefarm.io`, `app.devicefarm.io`)

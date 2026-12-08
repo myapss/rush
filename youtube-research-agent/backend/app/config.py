@@ -65,6 +65,17 @@ class Settings(BaseSettings):
     device_youtube_package: str = "com.google.android.youtube"
     device_command_timeout_s: int = 30
 
+    # --- DeviceFarm.io automatic power (optional) -----------------------
+    # When both are set, each research run starts the phone, enables ADB,
+    # reads its address (DEVICE_ADB_ADDRESS is then not needed) and stops the
+    # phone afterwards, so per-minute billing only covers the run.
+    devicefarm_api_key: str | None = None
+    devicefarm_phone_id: str | None = None
+    devicefarm_api_url: str = "https://devicefarm.io"
+    # DeviceFarm stops the phone at this deadline even if the worker dies.
+    # A run that needs longer loses the phone and finishes without it.
+    devicefarm_max_minutes: int = 30
+
     # --- Posting approved comments (optional) ---------------------------
     # Google Cloud OAuth client (type "Web application") with the YouTube Data
     # API v3 enabled. Authorised redirect URI:

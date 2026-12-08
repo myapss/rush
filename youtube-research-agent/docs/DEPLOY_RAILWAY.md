@@ -68,7 +68,8 @@ Add these under **Project Settings → Shared Variables**. Then, in each of
 | `TOKEN_ENCRYPTION_KEY` | another long random string (at least 32 characters). Don't change it later, or saved YouTube logins stop working. |
 | `PUBLIC_DASHBOARD_URL` | `https://${{dashboard.RAILWAY_PUBLIC_DOMAIN}}` |
 | `CORS_ORIGINS` | `["https://${{dashboard.RAILWAY_PUBLIC_DOMAIN}}"]` |
-| `DEVICE_ADB_ADDRESS` | your DeviceFarm ADB endpoint `host:port` (see [DEVICEFARM.md](DEVICEFARM.md)) |
+| `DEVICEFARM_API_KEY` / `DEVICEFARM_PHONE_ID` | recommended: each run starts the phone, connects, and stops it afterwards (see [DEVICEFARM.md](DEVICEFARM.md)). `DEVICEFARM_MAX_MINUTES` (default 30) caps each run's phone time. |
+| `DEVICE_ADB_ADDRESS` | only without the two above: a fixed ADB `host:port` for a phone you keep running yourself |
 | `DEVICE_ADB_LOGIN_COMMAND` | only if DeviceFarm gives you one |
 | `GOOGLE_OAUTH_CLIENT_ID` / `GOOGLE_OAUTH_CLIENT_SECRET` | only for "Approve & post" (step 5) |
 

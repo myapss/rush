@@ -62,7 +62,8 @@ def run_research_session(self, campaign_id: int, trigger: str = "schedule") -> i
         log.info("Device busy; skipping session for campaign %s", campaign_id)
         return None
     try:
-        return runtime.build_agent().run_session(campaign_id, trigger)
+        with _phone_for_run(campaign_id) as address:
+            return _agent_for(address).run_session(campaign_id, trigger)
     finally:
         try:
             lock.release()
@@ -72,13 +73,56 @@ def run_research_session(self, campaign_id: int, trigger: str = "schedule") -> i
 
 @celery_app.task(name="app.worker.analyse_sample", autoretry_for=(YouTubeError,), retry_backoff=30, max_retries=3)
 def analyse_sample(sample_id: int) -> bool:
-    return runtime.build_agent().analyse_sample(sample_id)
+    with _phone_for_run(None) as address:
+        return _agent_for(address).analyse_sample(sample_id)
+
+
+class _NoPower:
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *exc_info):
+        return None
+
+
+class _phone_for_run:
+    """Starts the DeviceFarm phone for one run and stops it afterwards, when
+    DEVICEFARM_API_KEY and DEVICEFARM_PHONE_ID are set. Otherwise a no-op and
+    the fixed DEVICE_ADB_ADDRESS is used."""
+
+    def __init__(self, campaign_id: int | None) -> None:
+        self.campaign_id = campaign_id
+        self.power = runtime.build_phone_power() or _NoPower()
+
+    def __enter__(self) -> str | None:
+        address = self.power.__enter__()
+        error = getattr(self.power, "error", None)
+        if error:
+            with session_scope() as db:
+                activity.record(db, "device_power", f"Phone could not be started; continuing without it: {error}",
+                                campaign_id=self.campaign_id, level="warning")
+        elif getattr(self.power, "started", False):
+            with session_scope() as db:
+                activity.record(db, "device_power", "Phone started for this run (it is stopped when the run ends)",
+                                campaign_id=self.campaign_id)
+        return address
+
+    def __exit__(self, *exc_info) -> None:
+        self.power.__exit__(*exc_info)
+
+
+def _agent_for(address: str | None):
+    if runtime.devicefarm_enabled():
+        return runtime.build_agent(device_address=address, static_device=False)
+    return runtime.build_agent()
 
 
 @celery_app.task(name="app.worker.refresh_device_status")
 def refresh_device_status() -> str:
     # Connect (adb connect is a no-op when already connected) so a phone that
     # was just switched on is picked up, and log the reason when it is not.
+    if runtime.devicefarm_enabled():
+        return _devicefarm_status()
     status = check_device(connect=True)
     with session_scope() as db:
         dev = db.query(DeviceConnection).order_by(DeviceConnection.id).first()
@@ -117,3 +161,31 @@ def check_device(connect: bool = False) -> str:
             dev.status = DeviceStatus.DISCONNECTED
             dev.last_error = info.detail
         return dev.status.value
+
+
+def _devicefarm_status() -> str:
+    """Report the phone's power state without starting or connecting to it:
+    in DeviceFarm power mode the phone is normally off between runs."""
+    power = runtime.build_phone_power()
+    try:
+        state = power.phone.status() if power else "unknown"
+        error = None
+    except Exception as exc:  # noqa: BLE001 - reported, never raised
+        state, error = "unknown", str(exc)
+    with session_scope() as db:
+        dev = db.query(DeviceConnection).order_by(DeviceConnection.id).first()
+        if dev is None:
+            return "no device row"
+        dev.last_checked_at = utcnow()
+        if error:
+            dev.status = DeviceStatus.ERROR
+            dev.last_error = f"DeviceFarm API: {error}"
+        elif state == "running" and _redis().get(DEVICE_LOCK) is not None:
+            dev.status = DeviceStatus.CONNECTED
+            dev.last_seen_at = utcnow()
+            dev.last_error = "In use by a research run"
+        else:
+            dev.status = DeviceStatus.DISCONNECTED
+            dev.last_error = (f"DeviceFarm phone is {state}. It is started automatically for each research run "
+                              "and stopped afterwards.")
+        return f"devicefarm: {state}"

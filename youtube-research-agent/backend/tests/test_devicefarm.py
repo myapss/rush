@@ -1,0 +1,108 @@
+"""DeviceFarm phone power: start for a run, read ADB, always stop."""
+
+import json
+
+import httpx
+import pytest
+
+from app.services.devicefarm import DeviceFarmError, DeviceFarmPhone, PhonePower
+
+PID = "phone-1"
+
+
+class FakeFarm:
+    def __init__(self, status="stopped", boots=2, adb_ready_after=1, fail_start=False):
+        self.status = status
+        self.boots = boots
+        self.adb_ready_after = adb_ready_after
+        self.fail_start = fail_start
+        self.adb = False
+        self.calls: list[tuple[str, str, dict | None]] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"] == "Bearer k"
+        path = request.url.path.removeprefix(f"/api/v1/phones/{PID}")
+        body = json.loads(request.content) if request.content else None
+        self.calls.append((request.method, path, body))
+        if (request.method, path) == ("GET", ""):
+            if self.status == "starting":
+                self.boots -= 1
+                if self.boots <= 0:
+                    self.status = "running"
+            return httpx.Response(200, json={"data": {"id": PID, "status": self.status}, "error": None})
+        if (request.method, path) == ("POST", "/start"):
+            if self.fail_start:
+                return httpx.Response(402, json={"data": None, "error": {"message": "no runtime minutes left"}})
+            self.status = "starting"
+            return httpx.Response(200, json={"data": {"id": PID, "status": "starting"}, "error": None})
+        if (request.method, path) == ("POST", "/stop"):
+            self.status = "stopped"
+            return httpx.Response(200, json={"data": {"id": PID, "status": "stopped"}, "error": None})
+        if (request.method, path) == ("PUT", "/adb"):
+            self.adb = body["enabled"]
+            return httpx.Response(200, json={"data": {"adb": self.adb}, "error": None})
+        if (request.method, path) == ("GET", "/adb"):
+            self.adb_ready_after -= 1
+            if self.adb_ready_after > 0:
+                return httpx.Response(200, json={"data": {"host": None, "port": None}, "error": None})
+            return httpx.Response(200, json={"data": {"host": "1.2.3.4", "port": "27064", "password": "x"}, "error": None})
+        return httpx.Response(404, json={"data": None, "error": "not found"})
+
+
+def phone(farm: FakeFarm) -> DeviceFarmPhone:
+    t = [0.0]
+
+    def sleep(s):
+        t[0] += s
+
+    return DeviceFarmPhone("k", PID, http=httpx.Client(transport=httpx.MockTransport(farm.handler)),
+                           sleep=sleep, clock=lambda: t[0])
+
+
+def test_run_starts_phone_reads_adb_and_stops_it():
+    farm = FakeFarm(adb_ready_after=2)
+    with PhonePower(phone(farm), max_minutes=25) as address:
+        assert address == "1.2.3.4:27064"
+        assert farm.status == "running" and farm.adb is True
+    assert farm.status == "stopped"
+    assert ("POST", "/start", {"max_minutes": 25}) in farm.calls
+    assert farm.calls[-1][:2] == ("POST", "/stop")
+
+
+def test_phone_is_stopped_even_when_the_run_fails():
+    farm = FakeFarm()
+    with pytest.raises(RuntimeError):
+        with PhonePower(phone(farm), max_minutes=10):
+            raise RuntimeError("agent crashed")
+    assert farm.status == "stopped"
+
+
+def test_phone_already_running_is_left_running():
+    farm = FakeFarm(status="running")
+    with PhonePower(phone(farm), max_minutes=10) as address:
+        assert address == "1.2.3.4:27064"
+    assert farm.status == "running"
+    assert not any(c[1] in ("/start", "/stop") for c in farm.calls)
+
+
+def test_start_failure_continues_without_phone():
+    farm = FakeFarm(fail_start=True)
+    power = PhonePower(phone(farm), max_minutes=10)
+    with power as address:
+        assert address is None
+    assert "no runtime minutes left" in (power.error or "")
+    assert not any(c[1] == "/stop" for c in farm.calls)
+
+
+def test_boot_timeout_is_an_error_and_phone_is_stopped():
+    farm = FakeFarm(boots=10_000)
+    power = PhonePower(phone(farm), max_minutes=10)
+    with power as address:
+        assert address is None
+    assert "still 'starting'" in (power.error or "")
+    assert farm.status == "stopped"
+
+
+def test_requires_key_and_phone():
+    with pytest.raises(DeviceFarmError):
+        DeviceFarmPhone("", PID)
