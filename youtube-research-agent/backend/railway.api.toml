@@ -8,7 +8,9 @@ watchPatterns = ["/youtube-research-agent/backend/**"]
 [deploy]
 # Migrations run once per deploy, in their own container, before traffic moves.
 preDeployCommand = ["alembic upgrade head"]
-startCommand = "sh -c 'exec uvicorn app.main:app --host :: --port ${PORT:-8000}'"
+# An empty host listens on every address, IPv4 and IPv6 (Railway health checks
+# use IPv4; private networking may be IPv6). "--host ::" would be IPv6-only.
+startCommand = "sh -c 'exec uvicorn app.main:app --host \"\" --port ${PORT:-8000}'"
 healthcheckPath = "/healthz"
 healthcheckTimeout = 120
 restartPolicyType = "ON_FAILURE"

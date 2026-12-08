@@ -43,7 +43,7 @@ doesn't resolve it relative to the root directory.
 
 The config files set up the rest:
 - `api` runs `alembic upgrade head` as a pre-deploy step, listens on `$PORT`
-  over IPv4 and IPv6, and has a `/healthz` health check.
+  on every IPv4 and IPv6 address, and has a `/healthz` health check.
 - `worker` runs with `--concurrency=1`, because there is one phone.
 - `beat` runs the scheduler.
 
@@ -123,8 +123,8 @@ folder changes. Migrations run automatically before the new API starts.
 ## Troubleshooting
 
 - **Dashboard shows "Backend unreachable"**: check `BACKEND_URL` and that
-  `api` has `PORT=8000` set. The API listens on `::`, so it is reachable over
-  Railway's private network.
+  `api` has `PORT=8000` set. The API listens on all IPv4 and IPv6 addresses,
+  so it is reachable over Railway's private network.
 - **API deploy fails at pre-deploy**: the migration failed. Read the
   deployment's pre-deploy logs and check `DATABASE_URL`.
 - **401 from the API in dashboard logs**: `API_AUTH_TOKEN` is different on
