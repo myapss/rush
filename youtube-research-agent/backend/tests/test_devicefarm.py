@@ -106,3 +106,8 @@ def test_boot_timeout_is_an_error_and_phone_is_stopped():
 def test_requires_key_and_phone():
     with pytest.raises(DeviceFarmError):
         DeviceFarmPhone("", PID)
+
+
+def test_max_minutes_is_kept_within_devicefarm_limits():
+    assert PhonePower(phone(FakeFarm()), max_minutes=1).max_minutes == 5
+    assert PhonePower(phone(FakeFarm()), max_minutes=5000).max_minutes == 1440

@@ -120,7 +120,8 @@ class PhonePower:
 
     def __init__(self, phone: DeviceFarmPhone, max_minutes: int) -> None:
         self.phone = phone
-        self.max_minutes = max_minutes
+        # DeviceFarm accepts 5..1440.
+        self.max_minutes = max(5, min(1440, int(max_minutes)))
         self.started = False
         self.error: str | None = None
 
