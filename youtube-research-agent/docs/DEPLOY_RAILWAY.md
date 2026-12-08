@@ -79,7 +79,7 @@ optional and work the same way.
 
 | Variable | Value |
 |---|---|
-| `BACKEND_URL` | `http://${{api.RAILWAY_PRIVATE_DOMAIN}}:${{api.PORT}}`. Set `PORT=8000` on `api` so that reference has a value. |
+| `BACKEND_URL` | `http://api.railway.internal:8000` (the service name `api` plus `.railway.internal`). Also set `PORT=8000` on `api`. A `${{api.RAILWAY_PRIVATE_DOMAIN}}` reference can resolve empty if the dashboard deploys before the api does. |
 | `API_AUTH_TOKEN` | `${{shared.API_AUTH_TOKEN}}` (it must match the API) |
 | `DASHBOARD_USER` | your login name (default `admin`) |
 | `DASHBOARD_PASSWORD` | a strong password |
@@ -122,6 +122,8 @@ folder changes. Migrations run automatically before the new API starts.
 
 ## Troubleshooting
 
+- **Dashboard shows "Request failed (500)" and its logs say `Invalid URL ... base: 'http://:8000'`**:
+  `BACKEND_URL` has an empty host. Set it to `http://api.railway.internal:8000`.
 - **Dashboard shows "Backend unreachable"**: check `BACKEND_URL` and that
   `api` has `PORT=8000` set. The API listens on all IPv4 and IPv6 addresses,
   so it is reachable over Railway's private network.
