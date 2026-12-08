@@ -31,6 +31,8 @@ Guardrails against engagement
 
 from __future__ import annotations
 
+import base64
+import binascii
 import io
 import logging
 import shlex
@@ -67,6 +69,13 @@ class DeviceInfo:
 class Frame:
     at_second: int
     jpeg: bytes
+
+
+def _describe(result: subprocess.CompletedProcess[bytes]) -> str:
+    """Short diagnosis of an adb result for logs: exit code, stderr, first bytes."""
+    out = result.stdout or b""
+    err = (result.stderr or b"").decode(errors="replace").strip()
+    return f"rc={result.returncode}, {len(out)} bytes (starts {out[:8]!r}), stderr={err[:160]!r}"
 
 
 MIN_TAP_INTERVAL_S = 1.5
@@ -242,6 +251,7 @@ class AdbDeviceController(GuardedController):
         self._sleep = sleep
         self._clock = clock
         self._last_tap: float | None = None
+        self._shot_method = None
 
     # -- low level -----------------------------------------------------
     def _adb(self, *args: str, serial: bool = True) -> subprocess.CompletedProcess[bytes]:
@@ -314,17 +324,49 @@ class AdbDeviceController(GuardedController):
         return info
 
     def screenshot(self) -> bytes:
+        """PNG of the screen. `exec-out` is fastest, but some ADB relays (such
+        as hosted phone farms) return nothing for it; then the image is sent
+        base64-encoded through `adb shell`, which survives any relay. The
+        method that worked is remembered for the rest of the run."""
+        problems: list[str] = []
+        methods = [self._shot_exec_out, self._shot_base64]
+        if self._shot_method is not None:
+            methods.remove(self._shot_method)
+            methods.insert(0, self._shot_method)
+        for method in methods:
+            try:
+                data = method()
+            except DeviceError as exc:
+                problems.append(str(exc))
+                continue
+            self._shot_method = method
+            return data
+        raise DeviceError("screencap failed: " + " | ".join(problems))
+
+    def _shot_exec_out(self) -> bytes:
         result = self._adb("exec-out", "screencap", "-p")
         data = result.stdout or b""
         if result.returncode != 0 or not data.startswith(b"\x89PNG"):
-            raise DeviceError("screencap failed or returned no PNG data")
+            raise DeviceError(f"exec-out: {_describe(result)}")
+        return data
+
+    def _shot_base64(self) -> bytes:
+        result = self._adb("shell", "screencap -p | base64")
+        text = (result.stdout or b"").decode(errors="replace")
+        try:
+            data = base64.b64decode("".join(text.split()), validate=True)
+        except (ValueError, binascii.Error):
+            data = b""
+        if result.returncode != 0 or not data.startswith(b"\x89PNG"):
+            raise DeviceError(f"shell base64: {_describe(result)}")
         return data
 
     def _read_ui(self) -> list[UiElement]:
         result = self._adb("exec-out", "uiautomator", "dump", "/dev/tty")
         raw = (result.stdout or b"").decode(errors="replace")
         if "<hierarchy" not in raw:
-            # Some Android builds cannot dump to /dev/tty; use a temp file.
+            # Some Android builds cannot dump to /dev/tty, and some ADB relays
+            # do not carry exec-out: dump to a file and read it with `shell`.
             self._shell("uiautomator", "dump", "/sdcard/research_ui.xml")
-            raw = (self._adb("exec-out", "cat", "/sdcard/research_ui.xml").stdout or b"").decode(errors="replace")
+            raw = self._shell("cat", "/sdcard/research_ui.xml")
         return parse_ui_dump(raw)

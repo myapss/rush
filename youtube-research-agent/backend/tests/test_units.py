@@ -273,3 +273,33 @@ def test_database_url_gets_psycopg_driver():
         assert Settings(database_url=raw).database_url == "postgresql+psycopg://u:p@h:5432/db"
     kept = "postgresql+psycopg://u:p@h/db"
     assert Settings(database_url=kept).database_url == kept
+
+
+def test_adb_screenshot_falls_back_to_base64_through_shell():
+    import base64
+
+    png = b"\x89PNG\r\n\x1a\n" + bytes(range(256))
+    runner = Runner({
+        "exec-out screencap": (0, b""),  # relay drops exec-out
+        "screencap -p | base64": (0, base64.encodebytes(png)),
+    })
+    dev = AdbDeviceController("h:1", runner=runner)
+    assert dev.screenshot() == png
+    assert dev.screenshot() == png
+    # The working method is remembered: exec-out is tried only once.
+    assert sum("exec-out" in " ".join(c) for c in runner.calls) == 1
+
+
+def test_adb_screenshot_failure_explains_why():
+    runner = Runner({"screencap": (1, b"")})
+    with pytest.raises(DeviceError) as exc:
+        AdbDeviceController("h:1", runner=runner).screenshot()
+    assert "exec-out: rc=1" in str(exc.value) and "shell base64: rc=1" in str(exc.value)
+
+
+def test_adb_ui_dump_falls_back_to_shell_cat():
+    xml = ('<?xml version="1.0"?><hierarchy><node text="Skip ad" resource-id="" class="b" package="p" '
+           'content-desc="" clickable="true" bounds="[0,0][10,10]" /></hierarchy>')
+    runner = Runner({"exec-out uiautomator": (0, b""), "shell cat /sdcard/research_ui.xml": (0, xml.encode())})
+    els = AdbDeviceController("h:1", runner=runner).ui_elements()
+    assert els[0].text == "Skip ad"

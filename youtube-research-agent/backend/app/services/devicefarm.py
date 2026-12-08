@@ -314,6 +314,7 @@ class FallbackDeviceController:
         self.active = primary if primary is not None else fallback
         self.on_switch = on_switch
         self.switched_reason: str | None = None if primary is not None else "no ADB address"
+        self._https_shots = False
 
     def _switch(self, reason: str) -> None:
         self.active = self.fallback
@@ -335,6 +336,19 @@ class FallbackDeviceController:
 
     def status(self) -> DeviceInfo:
         return self.active.status()
+
+    def screenshot(self) -> bytes:
+        """ADB screenshot; if ADB cannot capture (but is otherwise working),
+        DeviceFarm's HTTPS screenshot instead, for the rest of the run."""
+        if self.active is self.primary and not self._https_shots:
+            try:
+                return self.primary.screenshot()
+            except DeviceError as exc:
+                self._https_shots = True
+                log.warning("ADB screenshot failed (%s); using DeviceFarm HTTPS screenshots", exc)
+                if self.on_switch:
+                    self.on_switch(f"screenshots only: {exc}")
+        return self.fallback.screenshot()
 
     def __getattr__(self, name: str):
         # open_app, open_video, screenshot, ui_elements, tap, swipe,

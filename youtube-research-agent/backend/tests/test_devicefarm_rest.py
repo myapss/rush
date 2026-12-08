@@ -136,3 +136,17 @@ def test_adb_is_used_when_it_works():
 def test_no_adb_address_uses_https():
     dev = FallbackDeviceController(None, rest(Farm()))
     assert dev.ensure_connected().connected
+
+
+class AdbNoShots(GoodAdb):
+    def screenshot(self):
+        raise DeviceError("screencap failed: exec-out: rc=0, 0 bytes")
+
+
+def test_https_screenshots_when_adb_cannot_capture():
+    notes = []
+    dev = FallbackDeviceController(AdbNoShots(), rest(Farm()), on_switch=notes.append)
+    dev.ensure_connected()
+    assert dev.screenshot() == PNG
+    assert dev.screenshot() == PNG
+    assert len(notes) == 1 and "screenshots only" in notes[0]
