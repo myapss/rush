@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -569,3 +569,23 @@ def check_device(db: Session = Depends(get_db), dispatcher: Dispatcher = Depends
     db.expire_all()
     return db.scalars(select(DeviceConnection).order_by(DeviceConnection.id)).first()
 
+
+
+# --------------------------------------------------------------------------
+# Phone screen (latest screenshot the agent took)
+# --------------------------------------------------------------------------
+@router.get("/device/screen/info")
+def device_screen_info() -> dict | None:
+    from app.services import live_screen
+
+    return live_screen.latest_meta()
+
+
+@router.get("/device/screen")
+def device_screen() -> Response:
+    from app.services import live_screen
+
+    jpeg = live_screen.latest_image()
+    if not jpeg:
+        return Response(status_code=204)
+    return Response(content=jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})

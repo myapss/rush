@@ -439,3 +439,37 @@ def test_api_token_required_when_configured(client, monkeypatch):
     assert client.get("/api/campaigns").status_code == 401
     assert client.get("/api/campaigns", headers={"Authorization": "Bearer secret"}).status_code == 200
     assert client.get("/healthz").status_code == 200
+
+
+def test_phone_screen_panel_serves_latest_screenshot(client):
+    import io
+
+    from PIL import Image
+
+    from app.services import live_screen
+    from app.services.live_screen import PublishingDevice
+
+    live_screen._redis().delete(live_screen.IMAGE_KEY, live_screen.META_KEY)
+    assert client.get("/api/device/screen").status_code == 204
+    assert client.get("/api/device/screen/info").json() is None
+
+    buf = io.BytesIO()
+    Image.new("RGB", (1080, 2400), "red").save(buf, format="PNG")
+
+    class Dev:
+        def screenshot(self):
+            return buf.getvalue()
+
+        def press_back(self):
+            return "back"
+
+    dev = PublishingDevice(Dev())
+    assert dev.screenshot() == buf.getvalue()
+    assert dev.press_back() == "back"
+
+    info = client.get("/api/device/screen/info").json()
+    assert info["transport"] == "ADB" and info["captured_at"]
+    resp = client.get("/api/device/screen")
+    assert resp.status_code == 200 and resp.headers["content-type"] == "image/jpeg"
+    assert max(Image.open(io.BytesIO(resp.content)).size) == 720
+    live_screen._redis().delete(live_screen.IMAGE_KEY, live_screen.META_KEY)

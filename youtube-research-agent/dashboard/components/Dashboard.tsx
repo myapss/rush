@@ -119,6 +119,7 @@ export default function Dashboard() {
         <>
           <section className="grid-3">
             <DeviceCard device={status?.device ?? null} onCheck={() => act(() => api("/device/check", { method: "POST" }))} />
+            <PhoneScreenCard />
             <AgentCard detail={detail} busy={busy} act={act} />
             <SampleCard detail={detail} act={act} />
           </section>
@@ -231,6 +232,64 @@ function DeviceCard({ device, onCheck }: { device: Device | null; onCheck: () =>
       <button className="secondary" onClick={onCheck}>
         Reconnect / check
       </button>
+    </div>
+  );
+}
+
+type ScreenInfo = { captured_at: string; transport: string | null } | null;
+
+const SCREEN_POLL_MS = 3_000;
+const LIVE_FOR_S = 60;
+
+/** Latest screenshot the agent took on the phone (no extra phone usage). */
+function PhoneScreenCard() {
+  const [info, setInfo] = useState<ScreenInfo>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    let stopped = false;
+    const load = async () => {
+      try {
+        const next = await api<ScreenInfo>("/device/screen/info");
+        if (!stopped) setInfo(next);
+      } catch {
+        /* the status banner already reports a backend problem */
+      }
+      if (!stopped) setNow(Date.now());
+    };
+    load();
+    const t = setInterval(load, SCREEN_POLL_MS);
+    return () => {
+      stopped = true;
+      clearInterval(t);
+    };
+  }, []);
+
+  const age = info ? Math.max(0, Math.round((now - Date.parse(info.captured_at)) / 1000)) : null;
+  const live = age !== null && age <= LIVE_FOR_S;
+  return (
+    <div className="card">
+      <h2>Phone screen</h2>
+      {info ? (
+        <>
+          <StatusPill kind={live ? "good" : "neutral"} label={live ? "Live" : "Last seen"} />
+          <p className="small muted">
+            {age !== null && age < 120 ? `${age}s ago` : when(info.captured_at)}
+            {info.transport ? ` · via ${info.transport}` : ""}
+          </p>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            className="phone-screen"
+            src={`/api/device/screen?t=${encodeURIComponent(info.captured_at)}`}
+            alt="Latest screenshot from the research phone"
+          />
+        </>
+      ) : (
+        <p className="small muted">
+          No screen yet. It appears while the agent watches a video, and is kept for 15 minutes. To see
+          every step live, open the phone on devicefarm.io during a run.
+        </p>
+      )}
     </div>
   );
 }

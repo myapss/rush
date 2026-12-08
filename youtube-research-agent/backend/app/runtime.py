@@ -57,7 +57,13 @@ def build_agent(device_address: str | None = None, static_device: bool = True, d
         session_maker=session_factory(),
         youtube=YouTubeDataAPI(s.youtube_api_key or "", s.youtube_region_code, s.youtube_relevance_language),
         brain=ClaudeResearchBrain(model=s.claude_model, effort=s.claude_effort, server_fallbacks=s.claude_server_fallbacks),
-        device=device if device is not None else (
-            build_device(device_address) if (device_address or static_device) else None),
+        device=_publishing(device if device is not None else (
+            build_device(device_address) if (device_address or static_device) else None)),
         transcript_provider=s.transcript_provider,
     )
+
+
+def _publishing(device):
+    from app.services.live_screen import PublishingDevice
+
+    return PublishingDevice(device) if device is not None else None

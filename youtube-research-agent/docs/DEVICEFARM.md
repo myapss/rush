@@ -36,6 +36,13 @@ connection. Both use the same research actions and the same guardrails
 controls, typing is allowed only into the focused search box, and there is no
 free-form command method. The activity log notes a switch.
 
+**Phone screen panel.** Every screenshot the agent takes (the frames of a
+watched video) is also stored in Redis, downscaled to 720 px, for 15 minutes,
+and shown in the dashboard's *Phone screen* card, refreshed every 3 s. No
+extra phone actions are made for it, so it updates while a video is watched,
+not during search or scrolling. To see every step live, open the phone on
+devicefarm.io during a run (look, don't touch).
+
 Not used on purpose: DeviceFarm's `prepare` "human-input library" and
 accessibility mask (their purpose is to make automation undetectable to apps)
 and its built-in "Automations" (engagement bots such as mass DMs).
