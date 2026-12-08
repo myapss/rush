@@ -63,6 +63,7 @@ def test_youtube_search_params_and_quota_accounting(monkeypatch):
 
     def handler(request: httpx.Request):
         seen.update(dict(request.url.params))
+        seen["api_key_header"] = request.headers.get("x-goog-api-key")
         assert request.url.path == "/youtube/v3/search"
         return httpx.Response(200, json={"items": [{"id": {"videoId": "aaaaaaaaaaa"}}, {"id": {"channelId": "x"}}]})
 
@@ -70,7 +71,8 @@ def test_youtube_search_params_and_quota_accounting(monkeypatch):
     ids = api.search("sourdough", 15, order="date", published_after=datetime(2026, 1, 1, tzinfo=timezone.utc))
     assert ids == ["aaaaaaaaaaa"]
     assert seen["type"] == "video" and seen["q"] == "sourdough" and seen["order"] == "date"
-    assert seen["publishedAfter"] == "2026-01-01T00:00:00Z" and seen["key"] == "KEY"
+    assert seen["publishedAfter"] == "2026-01-01T00:00:00Z" and seen["api_key_header"] == "KEY"
+    assert "key" not in seen  # never in the URL
     assert api.units_used == 100
 
 

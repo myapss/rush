@@ -152,11 +152,12 @@ class YouTubeDataAPI:
         if not self._key:
             raise YouTubeError("YOUTUBE_API_KEY is not configured")
         params = {k: v for k, v in params.items() if v is not None}
-        params["key"] = self._key
+        # Header rather than ?key=: keeps the key out of URLs, proxies and logs.
+        headers = {"X-Goog-Api-Key": self._key}
         delay = 2.0
         for attempt in range(1, self._attempts + 1):
             try:
-                resp = self._http.get(f"{API_BASE}/{path}", params=params)
+                resp = self._http.get(f"{API_BASE}/{path}", params=params, headers=headers)
             except httpx.TransportError as exc:
                 if attempt == self._attempts:
                     raise YouTubeTransientError(f"Network error calling YouTube: {exc}") from exc
