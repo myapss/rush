@@ -315,7 +315,14 @@ class ResearchAgent:
             settings = campaign.settings
             usage = daily_usage(db, campaign_id, settings, self.now())
             if not can_discover(usage, settings):
-                activity.record(db, "discovery_skipped", "Daily discovery limit or YouTube quota budget reached",
+                reasons = []
+                if usage.discovered >= settings.daily_discovery_limit:
+                    reasons.append(f"daily discovery limit reached ({usage.discovered}/{settings.daily_discovery_limit} "
+                                   "videos today)")
+                if usage.youtube_units + 100 > settings.daily_youtube_quota_units:
+                    reasons.append(f"YouTube quota budget reached ({usage.youtube_units}/"
+                                   f"{settings.daily_youtube_quota_units} units today; a search needs 100)")
+                activity.record(db, "discovery_skipped", "Discovery skipped: " + "; ".join(reasons),
                                 campaign_id=campaign_id, session_id=session_id)
                 db.commit()
                 return
