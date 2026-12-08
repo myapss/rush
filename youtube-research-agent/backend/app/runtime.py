@@ -6,7 +6,7 @@ from app.config import get_settings
 from app.db import session_factory
 from app.services.claude import ClaudeResearchBrain
 from app.services.device import AdbDeviceController
-from app.services.devicefarm import DeviceFarmPhone, PhonePower
+from app.services.devicefarm import DeviceFarmPhone, DeviceFarmRestController, FallbackDeviceController, PhonePower
 from app.services.youtube import YouTubeDataAPI
 
 
@@ -38,7 +38,16 @@ def build_device(address: str | None = None) -> AdbDeviceController | None:
     )
 
 
-def build_agent(device_address: str | None = None, static_device: bool = True):
+def build_fallback_device(address: str | None, on_switch=None):
+    """DeviceFarm power mode: ADB at `address` first, DeviceFarm's HTTPS API
+    if ADB cannot connect (or there is no address)."""
+    s = get_settings()
+    phone = DeviceFarmPhone(s.devicefarm_api_key or "", s.devicefarm_phone_id or "", s.devicefarm_api_url)
+    rest = DeviceFarmRestController(phone, youtube_package=s.device_youtube_package)
+    return FallbackDeviceController(build_device(address) if address else None, rest, on_switch=on_switch)
+
+
+def build_agent(device_address: str | None = None, static_device: bool = True, device=None):
     """static_device=False: use only device_address (DeviceFarm power mode),
     never the fixed DEVICE_ADB_ADDRESS, whose port changes between boots."""
     from app.agent.research import ResearchAgent
@@ -48,6 +57,7 @@ def build_agent(device_address: str | None = None, static_device: bool = True):
         session_maker=session_factory(),
         youtube=YouTubeDataAPI(s.youtube_api_key or "", s.youtube_region_code, s.youtube_relevance_language),
         brain=ClaudeResearchBrain(model=s.claude_model, effort=s.claude_effort, server_fallbacks=s.claude_server_fallbacks),
-        device=build_device(device_address) if (device_address or static_device) else None,
+        device=device if device is not None else (
+            build_device(device_address) if (device_address or static_device) else None),
         transcript_provider=s.transcript_provider,
     )

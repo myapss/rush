@@ -25,6 +25,21 @@ DeviceFarm dashboard is used as is and left running, but DeviceFarm itself stops
 such a phone after 10 idle minutes unless "Keep phones running 24/7" is on, so
 prefer letting the worker start it.
 
+**Two ways to drive the phone.** ADB is used first: it is fast (screenshots
+and screen reads take well under a second). If ADB cannot connect, or the ADB
+address could not be read, the rest of the run uses DeviceFarm's HTTPS API
+instead (`POST /phones/{id}/shell`, `/screenshot`, `/ui-dump?format=xml`;
+code: `DeviceFarmRestController`). It is slower (seconds per call, and it
+counts against DeviceFarm's per-minute operations budget) but needs no ADB
+connection. Both use the same research actions and the same guardrails
+(`GuardedController`): taps are checked against like / subscribe / comment
+controls, typing is allowed only into the focused search box, and there is no
+free-form command method. The activity log notes a switch.
+
+Not used on purpose: DeviceFarm's `prepare` "human-input library" and
+accessibility mask (their purpose is to make automation undetectable to apps)
+and its built-in "Automations" (engagement bots such as mass DMs).
+
 If the phone cannot be started (for example no runtime minutes left), the run
 continues with the YouTube Data API only and the activity log says why. The
 5-minute health check only reads the phone's power state; it never starts it.

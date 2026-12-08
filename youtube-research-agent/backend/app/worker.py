@@ -62,8 +62,8 @@ def run_research_session(self, campaign_id: int, trigger: str = "schedule") -> i
         log.info("Device busy; skipping session for campaign %s", campaign_id)
         return None
     try:
-        with _phone_for_run(campaign_id) as address:
-            return _agent_for(address).run_session(campaign_id, trigger)
+        with _phone_for_run(campaign_id) as run:
+            return _agent_for(run).run_session(campaign_id, trigger)
     finally:
         try:
             lock.release()
@@ -73,11 +73,13 @@ def run_research_session(self, campaign_id: int, trigger: str = "schedule") -> i
 
 @celery_app.task(name="app.worker.analyse_sample", autoretry_for=(YouTubeError,), retry_backoff=30, max_retries=3)
 def analyse_sample(sample_id: int) -> bool:
-    with _phone_for_run(None) as address:
-        return _agent_for(address).analyse_sample(sample_id)
+    with _phone_for_run(None) as run:
+        return _agent_for(run).analyse_sample(sample_id)
 
 
 class _NoPower:
+    running = False
+
     def __enter__(self):
         return None
 
@@ -94,8 +96,9 @@ class _phone_for_run:
         self.campaign_id = campaign_id
         self.power = runtime.build_phone_power() or _NoPower()
 
-    def __enter__(self) -> str | None:
-        address = self.power.__enter__()
+    def __enter__(self) -> "_phone_for_run":
+        self.address = self.power.__enter__()
+        self.running = bool(getattr(self.power, "running", False))
         error = getattr(self.power, "error", None)
         if error:
             with session_scope() as db:
@@ -105,15 +108,24 @@ class _phone_for_run:
             with session_scope() as db:
                 activity.record(db, "device_power", "Phone started for this run (it is stopped when the run ends)",
                                 campaign_id=self.campaign_id)
-        return address
+        return self
+
+    def note_switch(self, reason: str) -> None:
+        with session_scope() as db:
+            activity.record(db, "device_transport",
+                            f"ADB unavailable ({reason[:200]}); using DeviceFarm's HTTPS API for this run",
+                            campaign_id=self.campaign_id, level="warning")
 
     def __exit__(self, *exc_info) -> None:
         self.power.__exit__(*exc_info)
 
 
-def _agent_for(address: str | None):
+def _agent_for(run: "_phone_for_run"):
     if runtime.devicefarm_enabled():
-        return runtime.build_agent(device_address=address, static_device=False)
+        if not run.running:
+            return runtime.build_agent(static_device=False)  # no phone this run
+        device = runtime.build_fallback_device(run.address, on_switch=run.note_switch)
+        return runtime.build_agent(static_device=False, device=device)
     return runtime.build_agent()
 
 

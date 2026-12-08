@@ -17,11 +17,15 @@ Responses are wrapped as ``{"data": ..., "error": ...}``.
 from __future__ import annotations
 
 import logging
+import shlex
 import time
 from collections.abc import Callable
 from typing import Any
 
 import httpx
+
+from app.services.device import DeviceError, DeviceInfo, DeviceUnavailable, GuardedController
+from app.services.ui import EngagementGuard, UiElement, parse_ui_dump
 
 log = logging.getLogger(__name__)
 
@@ -152,9 +156,13 @@ class PhonePower:
         # DeviceFarm accepts 5..1440.
         self.max_minutes = max(5, min(1440, int(max_minutes)))
         self.started = False
+        self.running = False
         self.error: str | None = None
+        self.adb_error: str | None = None
 
     def __enter__(self) -> str | None:
+        """Returns the ADB address, or None. `running` says whether the phone
+        is up (then the HTTPS API can drive it even without ADB)."""
         try:
             if self.phone.status() != "running":
                 # Marked before the call: a start that fails without a clear
@@ -165,10 +173,16 @@ class PhonePower:
                 log.info("DeviceFarm phone %s starting (max %s min)", self.phone.phone_id, self.max_minutes)
                 self.phone.start(self.max_minutes)
             self.phone.wait_running()
-            return self.phone.enable_adb_address()
         except DeviceFarmError as exc:
             self.error = str(exc)
             log.warning("DeviceFarm phone not available: %s", exc)
+            return None
+        self.running = True
+        try:
+            return self.phone.enable_adb_address()
+        except DeviceFarmError as exc:
+            self.adb_error = str(exc)
+            log.warning("ADB not available on the DeviceFarm phone: %s", exc)
             return None
 
     def __exit__(self, *exc_info) -> None:
@@ -187,3 +201,142 @@ class PhonePower:
                     self.phone._sleep(10.0)
         log.error("Could not stop DeviceFarm phone %s; it stops itself within %s minutes",
                   self.phone.phone_id, self.max_minutes)
+
+
+# ----------------------------------------------------------------------
+# HTTPS fallback transport
+# ----------------------------------------------------------------------
+class DeviceFarmRestController(GuardedController):
+    """Drives the phone through DeviceFarm's HTTPS API instead of ADB:
+    `POST /shell` for commands, `POST /screenshot` for frames and
+    `POST /ui-dump?format=xml` for the screen layout. Slower than ADB (seconds
+    per call, a per-minute operations budget), so it is the fallback when ADB
+    cannot connect. The research actions and their guardrails are the same
+    `GuardedController` code ADB uses; there is no free-form command method.
+    """
+
+    def __init__(
+        self,
+        phone: DeviceFarmPhone,
+        youtube_package: str = "com.google.android.youtube",
+        allowed_packages: tuple[str, ...] = ("com.google.android.youtube",),
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.phone = phone
+        self.youtube_package = youtube_package
+        self.allowed_packages = set(allowed_packages) | ({youtube_package} if youtube_package else set())
+        self.guard = EngagementGuard()
+        self._sleep = sleep
+        self._clock = clock
+        self._last_tap: float | None = None
+
+    def _api(self, method: str, path: str, body: dict | None = None) -> Any:
+        try:
+            return self.phone._call(method, path, body)
+        except DeviceFarmError as exc:
+            if exc.code == "phone_not_running":
+                raise DeviceUnavailable(str(exc)) from exc
+            raise DeviceError(str(exc)) from exc
+
+    def _shell(self, *args: str) -> str:
+        data = self._api("POST", "/shell", {"cmd": shlex.join(args)}) or {}
+        out = str(data.get("output") or "").strip()
+        if data.get("ok") is False:
+            raise DeviceError(f"shell {' '.join(args[:3])} failed: {out[:300]}")
+        return out
+
+    def screenshot(self) -> bytes:
+        data = self._api("POST", "/screenshot", {"keep_on_device": False}) or {}
+        url = data.get("url")
+        if not url or not str(url).startswith("https://devicefarm.io/"):
+            raise DeviceError("DeviceFarm screenshot returned no link")
+        try:
+            resp = self.phone._http.get(url)
+        except httpx.HTTPError as exc:
+            raise DeviceError(f"Could not download the screenshot: {exc}") from exc
+        if resp.status_code != 200 or not resp.content.startswith(b"\x89PNG"):
+            raise DeviceError(f"Screenshot download failed ({resp.status_code})")
+        return resp.content
+
+    def _read_ui(self) -> list[UiElement]:
+        data = self._api("POST", "/ui-dump?format=xml")
+        xml = data if isinstance(data, str) else (data or {}).get("xml") if isinstance(data, dict) else None
+        if xml:
+            return parse_ui_dump(xml)
+        elements = (data or {}).get("elements") if isinstance(data, dict) else None
+        if not elements:
+            raise DeviceError("DeviceFarm ui-dump returned no layout")
+        # The element list has no focus flag, so typing (which needs a
+        # focused search box) is refused on it: the guard fails closed.
+        return [
+            UiElement(
+                text=e.get("text") or "", desc=e.get("desc") or "", resource_id=e.get("resource_id") or "",
+                class_name=e.get("class") or "", package=e.get("package") or "",
+                clickable=bool(e.get("clickable")), bounds=tuple(e.get("bounds") or (0, 0, 0, 0)),
+            )
+            for e in elements
+        ]
+
+    # -- connection ------------------------------------------------------
+    def status(self) -> DeviceInfo:
+        try:
+            data = self.phone._call("GET", "")
+        except DeviceFarmError as exc:
+            return DeviceInfo(connected=False, serial=self.phone.phone_id, detail=str(exc))
+        running = data.get("status") == "running"
+        return DeviceInfo(
+            connected=running,
+            serial=self.phone.phone_id,
+            model=" ".join(x for x in (data.get("brand"), data.get("model")) if x) or None,
+            android_version=str(data.get("android") or "").replace("Android ", "") or None,
+            detail="via DeviceFarm HTTPS API" if running else f"phone is {data.get('status')}",
+        )
+
+    def connect(self) -> DeviceInfo:
+        return self.status()
+
+    def ensure_connected(self) -> DeviceInfo:
+        info = self.status()
+        if not info.connected:
+            raise DeviceUnavailable(info.detail or "phone not running")
+        return info
+
+
+class FallbackDeviceController:
+    """ADB first; if ADB cannot connect, the rest of the run uses DeviceFarm's
+    HTTPS API. The switch happens once, at connection time, so a run never
+    mixes transports mid-gesture."""
+
+    def __init__(self, primary, fallback, on_switch: Callable[[str], None] | None = None) -> None:
+        self.primary = primary
+        self.fallback = fallback
+        self.active = primary if primary is not None else fallback
+        self.on_switch = on_switch
+        self.switched_reason: str | None = None if primary is not None else "no ADB address"
+
+    def _switch(self, reason: str) -> None:
+        self.active = self.fallback
+        self.switched_reason = reason
+        log.warning("ADB unavailable (%s); using DeviceFarm HTTPS API", reason)
+        if self.on_switch:
+            self.on_switch(reason)
+
+    def ensure_connected(self) -> DeviceInfo:
+        if self.active is self.primary:
+            try:
+                return self.primary.ensure_connected()
+            except DeviceError as exc:
+                self._switch(str(exc))
+        return self.active.ensure_connected()
+
+    def connect(self) -> DeviceInfo:
+        return self.ensure_connected()
+
+    def status(self) -> DeviceInfo:
+        return self.active.status()
+
+    def __getattr__(self, name: str):
+        # open_app, open_video, screenshot, ui_elements, tap, swipe,
+        # press_back, type_search, stop_playback
+        return getattr(self.active, name)

@@ -110,7 +110,115 @@ def to_jpeg(png_bytes: bytes, max_side: int = 1280, quality: int = 80) -> bytes:
     return out.getvalue()
 
 
-class AdbDeviceController:
+class GuardedController:
+    """The research actions shared by every transport (ADB, DeviceFarm's
+    HTTPS API). Subclasses provide `_shell`, `screenshot` and `_read_ui`; all
+    engagement guardrails live here, so they are the same on every transport.
+
+    Subclasses must set: allowed_packages, youtube_package, guard, _sleep,
+    _clock, _last_tap.
+    """
+
+    def _shell(self, *args: str) -> str:  # pragma: no cover - abstract
+        raise NotImplementedError
+
+    def _read_ui(self) -> list[UiElement]:  # pragma: no cover - abstract
+        raise NotImplementedError
+
+    def screenshot(self) -> bytes:  # pragma: no cover - abstract
+        raise NotImplementedError
+
+    # -- apps & playback (research only) ----------------------------------
+    def open_app(self, package: str) -> None:
+        if package not in self.allowed_packages:
+            raise DeviceError(f"Opening {package!r} is not allowed (allowed: {sorted(self.allowed_packages)})")
+        out = self._shell("monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1")
+        if "No activities found" in out or "Error" in out:
+            raise DeviceError(f"Could not open {package}: {out}")
+
+    def open_video(self, url: str) -> None:
+        if not url.startswith("https://www.youtube.com/watch?v="):
+            raise DeviceError("Only YouTube watch URLs may be opened")
+        args = ["am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", url]
+        if self.youtube_package:
+            args += ["-p", self.youtube_package]
+        out = self._shell(*args)
+        if "Error" in out:
+            raise DeviceError(f"Could not open video: {out}")
+
+    # -- screen reading & guarded gestures ---------------------------------
+    def ui_elements(self) -> list[UiElement]:
+        """Current UI hierarchy."""
+        try:
+            return self._read_ui()
+        except DeviceError:
+            raise
+        except Exception as exc:  # malformed / empty dump
+            raise DeviceError(f"Could not read the UI hierarchy: {exc}") from exc
+
+    def tap(self, x: int, y: int) -> UiElement:
+        """Tap (x, y) only if the element there is not an engagement control."""
+        try:
+            elements = self.ui_elements()
+        except DeviceError as exc:
+            raise EngagementBlocked(f"UI hierarchy unavailable, tap refused: {exc}") from exc
+        target = self.guard.check_tap(elements, x, y)
+        if self._last_tap is not None:
+            wait = MIN_TAP_INTERVAL_S - (self._clock() - self._last_tap)
+            if wait > 0:
+                self._sleep(wait)
+        self._shell("input", "tap", str(int(x)), str(int(y)))
+        self._last_tap = self._clock()
+        log.info("Tapped %r at (%d,%d)", target.label[:60], x, y)
+        return target
+
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 400) -> None:
+        distance = ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5
+        if distance < MIN_SWIPE_PX:
+            raise EngagementBlocked(f"Swipe of {distance:.0f}px refused (minimum {MIN_SWIPE_PX}px)")
+        duration_ms = max(150, min(int(duration_ms), 2000))
+        self._shell("input", "swipe", str(int(x1)), str(int(y1)), str(int(x2)), str(int(y2)), str(duration_ms))
+
+    def press_back(self) -> None:
+        self._shell("input", "keyevent", "KEYCODE_BACK")
+
+    def _check_search_focus(self) -> None:
+        try:
+            elements = self.ui_elements()
+        except DeviceError as exc:
+            raise EngagementBlocked(f"UI hierarchy unavailable, typing refused: {exc}") from exc
+        self.guard.check_text_input(elements)
+
+    def type_search(self, query: str) -> str:
+        """Type a query into the focused YouTube search box and submit it.
+        Refused unless the focused field is the search box (checked before
+        typing and again before pressing Enter)."""
+        text = sanitize_search_query(query)
+        self._check_search_focus()
+        self._shell("input", "text", text.replace(" ", "%s"))
+        self._check_search_focus()
+        self._shell("input", "keyevent", "KEYCODE_ENTER")
+        log.info("Searched in app: %r", text)
+        return text
+
+    def stop_playback(self) -> None:
+        for args in (
+            ("input", "keyevent", "KEYCODE_MEDIA_PAUSE"),
+            ("input", "keyevent", "KEYCODE_HOME"),
+        ):
+            try:
+                self._shell(*args)
+            except DeviceError as exc:
+                log.warning("stop_playback step failed: %s", exc)
+        if self.youtube_package:
+            try:
+                self._shell("am", "force-stop", self.youtube_package)
+            except DeviceError as exc:
+                log.warning("force-stop failed: %s", exc)
+
+
+
+class AdbDeviceController(GuardedController):
     def __init__(
         self,
         address: str | None,
@@ -205,24 +313,6 @@ class AdbDeviceController:
             raise DeviceUnavailable(info.detail or "device not connected")
         return info
 
-    # -- apps & playback (research only) ----------------------------------
-    def open_app(self, package: str) -> None:
-        if package not in self.allowed_packages:
-            raise DeviceError(f"Opening {package!r} is not allowed (allowed: {sorted(self.allowed_packages)})")
-        out = self._shell("monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1")
-        if "No activities found" in out or "Error" in out:
-            raise DeviceError(f"Could not open {package}: {out}")
-
-    def open_video(self, url: str) -> None:
-        if not url.startswith("https://www.youtube.com/watch?v="):
-            raise DeviceError("Only YouTube watch URLs may be opened")
-        args = ["am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", url]
-        if self.youtube_package:
-            args += ["-p", self.youtube_package]
-        out = self._shell(*args)
-        if "Error" in out:
-            raise DeviceError(f"Could not open video: {out}")
-
     def screenshot(self) -> bytes:
         result = self._adb("exec-out", "screencap", "-p")
         data = result.stdout or b""
@@ -230,77 +320,11 @@ class AdbDeviceController:
             raise DeviceError("screencap failed or returned no PNG data")
         return data
 
-    # -- screen reading & guarded gestures ---------------------------------
-    def ui_elements(self) -> list[UiElement]:
-        """Current UI hierarchy via `uiautomator dump`."""
+    def _read_ui(self) -> list[UiElement]:
         result = self._adb("exec-out", "uiautomator", "dump", "/dev/tty")
         raw = (result.stdout or b"").decode(errors="replace")
         if "<hierarchy" not in raw:
             # Some Android builds cannot dump to /dev/tty; use a temp file.
             self._shell("uiautomator", "dump", "/sdcard/research_ui.xml")
             raw = (self._adb("exec-out", "cat", "/sdcard/research_ui.xml").stdout or b"").decode(errors="replace")
-        try:
-            return parse_ui_dump(raw)
-        except Exception as exc:  # malformed / empty dump
-            raise DeviceError(f"Could not read the UI hierarchy: {exc}") from exc
-
-    def tap(self, x: int, y: int) -> UiElement:
-        """Tap (x, y) only if the element there is not an engagement control."""
-        try:
-            elements = self.ui_elements()
-        except DeviceError as exc:
-            raise EngagementBlocked(f"UI hierarchy unavailable, tap refused: {exc}") from exc
-        target = self.guard.check_tap(elements, x, y)
-        if self._last_tap is not None:
-            wait = MIN_TAP_INTERVAL_S - (self._clock() - self._last_tap)
-            if wait > 0:
-                self._sleep(wait)
-        self._shell("input", "tap", str(int(x)), str(int(y)))
-        self._last_tap = self._clock()
-        log.info("Tapped %r at (%d,%d)", target.label[:60], x, y)
-        return target
-
-    def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 400) -> None:
-        distance = ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5
-        if distance < MIN_SWIPE_PX:
-            raise EngagementBlocked(f"Swipe of {distance:.0f}px refused (minimum {MIN_SWIPE_PX}px)")
-        duration_ms = max(150, min(int(duration_ms), 2000))
-        self._shell("input", "swipe", str(int(x1)), str(int(y1)), str(int(x2)), str(int(y2)), str(duration_ms))
-
-    def press_back(self) -> None:
-        self._shell("input", "keyevent", "KEYCODE_BACK")
-
-    def _check_search_focus(self) -> None:
-        try:
-            elements = self.ui_elements()
-        except DeviceError as exc:
-            raise EngagementBlocked(f"UI hierarchy unavailable, typing refused: {exc}") from exc
-        self.guard.check_text_input(elements)
-
-    def type_search(self, query: str) -> str:
-        """Type a query into the focused YouTube search box and submit it.
-        Refused unless the focused field is the search box (checked before
-        typing and again before pressing Enter)."""
-        text = sanitize_search_query(query)
-        self._check_search_focus()
-        self._shell("input", "text", text.replace(" ", "%s"))
-        self._check_search_focus()
-        self._shell("input", "keyevent", "KEYCODE_ENTER")
-        log.info("Searched in app: %r", text)
-        return text
-
-    def stop_playback(self) -> None:
-        for args in (
-            ("input", "keyevent", "KEYCODE_MEDIA_PAUSE"),
-            ("input", "keyevent", "KEYCODE_HOME"),
-        ):
-            try:
-                self._shell(*args)
-            except DeviceError as exc:
-                log.warning("stop_playback step failed: %s", exc)
-        if self.youtube_package:
-            try:
-                self._shell("am", "force-stop", self.youtube_package)
-            except DeviceError as exc:
-                log.warning("force-stop failed: %s", exc)
-
+        return parse_ui_dump(raw)
