@@ -303,3 +303,13 @@ def test_adb_ui_dump_falls_back_to_shell_cat():
     runner = Runner({"exec-out uiautomator": (0, b""), "shell cat /sdcard/research_ui.xml": (0, xml.encode())})
     els = AdbDeviceController("h:1", runner=runner).ui_elements()
     assert els[0].text == "Skip ad"
+
+
+def test_missing_youtube_app_is_reported_clearly():
+    runner = Runner({"monkey": (0, b"** No activities found to run, monkey aborted."),
+                     "am start": (0, b"Error: Activity not started, unable to resolve Intent")})
+    dev = AdbDeviceController("h:1", runner=runner)
+    with pytest.raises(DeviceError, match="not installed on the phone"):
+        dev.open_app("com.google.android.youtube")
+    with pytest.raises(DeviceError, match="not installed on the phone"):
+        dev.open_video("https://www.youtube.com/watch?v=abc")

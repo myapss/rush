@@ -142,8 +142,10 @@ class GuardedController:
         if package not in self.allowed_packages:
             raise DeviceError(f"Opening {package!r} is not allowed (allowed: {sorted(self.allowed_packages)})")
         out = self._shell("monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1")
-        if "No activities found" in out or "Error" in out:
-            raise DeviceError(f"Could not open {package}: {out}")
+        if "No activities found" in out:
+            raise DeviceError(f"The app {package} is not installed on the phone")
+        if "Error" in out:
+            raise DeviceError(f"Could not open {package}: {out[:300]}")
 
     def open_video(self, url: str) -> None:
         if not url.startswith("https://www.youtube.com/watch?v="):
@@ -152,8 +154,10 @@ class GuardedController:
         if self.youtube_package:
             args += ["-p", self.youtube_package]
         out = self._shell(*args)
+        if "unable to resolve Intent" in out and self.youtube_package:
+            raise DeviceError(f"The app {self.youtube_package} is not installed on the phone")
         if "Error" in out:
-            raise DeviceError(f"Could not open video: {out}")
+            raise DeviceError(f"Could not open video: {out[:300]}")
 
     # -- screen reading & guarded gestures ---------------------------------
     def ui_elements(self) -> list[UiElement]:

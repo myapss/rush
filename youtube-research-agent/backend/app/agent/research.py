@@ -524,7 +524,8 @@ class ResearchAgent:
         activity.record(
             db, "app_search",
             f"Searched '{found.query}' in the YouTube app: {len(found.results)} results read, "
-            f"{matched} matched API results, {added} more added from the app",
+            f"{matched} matched API results, {added} more added from the app"
+            + ("" if found.results or not found.notes else f" ({'; '.join(found.notes[:2])})"),
             campaign_id=campaign_id, session_id=session_id,
             level="info" if found.results else "warning",
             data={"query": found.query, "results": len(found.results), "matched": matched,
