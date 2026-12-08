@@ -280,6 +280,11 @@ def test_parse_result_desc():
     ) == ("Shaping a boule", "Bread Lab")
     assert parse_result_desc("Search") is None
     assert parse_result_desc("Ad - Buy flour - 1M views") is None
+    # Format read from the real app (YouTube 21.49 on Android 14).
+    assert parse_result_desc(
+        "How to Make a FACELESS YouTube Channel - Full Course - 12 minutes, 30 seconds - "
+        "Go to channel Tube Wealth  - Tube Wealth  - 611 thousand views - 3 years ago - play video"
+    ) == ("How to Make a FACELESS YouTube Channel", "Tube Wealth")
 
 
 def test_search_in_app_reads_results_in_order():
@@ -288,8 +293,11 @@ def test_search_in_app_reads_results_in_order():
         HOME,                                             # interruptions check
         HOME,                                             # find search button
         SEARCH_BOX,                                       # (current screen while typing)
+        results_screen("Starter basics", "Feeding a levain"),     # pop-up check
         results_screen("Starter basics", "Feeding a levain"),
         results_screen("Feeding a levain", "Hydration explained"),
+        results_screen("Feeding a levain", "Hydration explained"),
+        results_screen("Hydration explained"),
         results_screen("Hydration explained"),
     ]
     # The tap on the search button happens on HOME; typing happens on SEARCH_BOX.

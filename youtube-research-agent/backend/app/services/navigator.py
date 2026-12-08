@@ -24,7 +24,7 @@ from app.services.ui import EngagementBlocked, UiElement, find
 
 log = logging.getLogger(__name__)
 
-POPUP_BUTTONS = r"^(no thanks|not now|dismiss|close|maybe later|got it|skip trial|cancel)$"
+POPUP_BUTTONS = r"^(no thanks|not now|dismiss|close|maybe later|got it|skip trial|cancel|don.?t allow)$"
 SKIP_AD = r"^skip( ad| ads)?$|^skip ad|skip ads?$"
 AD_SHOWING = re.compile(r"^ad\b|^ad ·|sponsored|visit advertiser|^ad \d", re.IGNORECASE)
 DESCRIPTION_BUTTON = r"(\.\.\.|…)\s*more$|^more$|show more|expand description|^description$"
@@ -71,6 +71,21 @@ def _tap(device: DeviceController, el: UiElement, result: WatchResult, what: str
     except NAV_ERRORS as exc:
         result.notes.append(f"{what}: {exc}")
         return False
+
+
+def dismiss_popups(device: DeviceController, result: WatchResult, sleep, max_taps: int = 2) -> None:
+    """Close pop-ups and banners (Dismiss, Not now, Don't allow ...) without
+    waiting for ads, e.g. on the search results screen."""
+    for _ in range(max_taps):
+        try:
+            popup = find(device.ui_elements(), POPUP_BUTTONS)
+        except DeviceError as exc:
+            result.notes.append(f"cannot read screen: {exc}")
+            return
+        if not popup or not _tap(device, popup, result, "dismiss pop-up"):
+            return
+        result.popups_dismissed += 1
+        sleep(1)
 
 
 def handle_interruptions(device: DeviceController, result: WatchResult, sleep, max_polls: int = 6) -> int:
@@ -253,8 +268,12 @@ def parse_result_desc(desc: str) -> tuple[str, str | None] | None:
     title = parts[0]
     channel = None
     for i, part in enumerate(parts):
-        if part.lower() == "go to channel" and i + 1 < len(parts):
+        low = part.lower()
+        if low == "go to channel" and i + 1 < len(parts):
             channel = parts[i + 1]
+            break
+        if low.startswith("go to channel "):  # current app: "Go to channel <name>"
+            channel = part[len("go to channel "):].strip() or None
             break
     if channel is None and len(parts) > 2 and DURATION_PART.match(parts[1]):
         channel = parts[2]
@@ -283,6 +302,7 @@ def search_in_app(
         seen: set[str] = set()
         for page in range(pages):
             new = 0
+            dismiss_popups(device, nav, sleep)
             for el in device.ui_elements():
                 parsed = parse_result_desc(el.desc)
                 if not parsed or parsed[0].lower() in seen:
@@ -294,7 +314,8 @@ def search_in_app(
                     return out
             if new == 0 and page > 0:
                 break
-            device.swipe(width // 2, int(height * 0.8), width // 2, int(height * 0.3), 700)
+            # Start above the bottom quarter: banners and the nav bar live there.
+            device.swipe(width // 2, int(height * 0.7), width // 2, int(height * 0.25), 700)
             sleep(3)  # read at a person's pace
         if not out.results:
             out.notes.append("no result cards could be read")
