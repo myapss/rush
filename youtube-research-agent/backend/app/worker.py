@@ -77,7 +77,13 @@ def analyse_sample(sample_id: int) -> bool:
 
 @celery_app.task(name="app.worker.refresh_device_status")
 def refresh_device_status() -> str:
-    return check_device()
+    # Connect (adb connect is a no-op when already connected) so a phone that
+    # was just switched on is picked up, and log the reason when it is not.
+    status = check_device(connect=True)
+    with session_scope() as db:
+        dev = db.query(DeviceConnection).order_by(DeviceConnection.id).first()
+        detail = dev.last_error if dev else None
+    return f"{status}: {detail}" if detail else status
 
 
 def check_device(connect: bool = False) -> str:
