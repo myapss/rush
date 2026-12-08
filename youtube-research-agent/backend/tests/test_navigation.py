@@ -331,3 +331,31 @@ def test_full_length_watch_checks_for_mid_roll_ads():
     res = watch_and_capture(dev, URL, 1200, 4, 1200, read_transcript=False, sleep=NOSLEEP)
     assert res.ads_skipped == 1
     assert len(res.frames) == 4 and res.watched_seconds == 1195
+
+
+def test_open_from_search_taps_the_wanted_video_only():
+    from app.services.navigator import WatchResult, open_from_search
+    from tests.fakes import results_screen
+
+    dev = FakeDevice()
+    dev.app_results = lambda q: ["Starter basics", "Feeding a levain"]
+    res = WatchResult()
+    assert open_from_search(dev, "levain", "Feeding a levain", res, sleep=NOSLEEP)
+    assert res.opened_from_search and "tap Feeding a levain" in " ".join(dev.log)
+
+    # The list moves between reading the screen and the tap: the agent notices
+    # the wrong card, goes back and reports failure (the caller then opens the
+    # video directly).
+    dev = FakeDevice()
+    dev.app_results = lambda q: ["Starter basics", "Feeding a levain"]
+    orig_tap = dev.tap
+
+    def shifted_tap(x, y):
+        dev._current = results_screen("Hydration explained", "Starter basics")
+        return orig_tap(x, y)
+
+    dev.tap = lambda x, y: (orig_tap(x, y) if "menu_item_1" in str(dev._current) else shifted_tap(x, y))
+    res = WatchResult()
+    assert not open_from_search(dev, "levain", "Feeding a levain", res, sleep=NOSLEEP)
+    assert not res.opened_from_search and "back" in dev.log
+    assert any("the list moved" in n for n in res.notes)

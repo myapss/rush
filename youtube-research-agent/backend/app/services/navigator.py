@@ -359,19 +359,36 @@ def open_from_search(device: DeviceController, query: str, title: str, result: W
             return False
         _, width, height = started
         for _ in range(pages):
-            for el in device.ui_elements():
-                parsed = parse_result_desc(el.desc)
+            dismiss_popups(device, result, sleep)
+            card = _find_card(device.ui_elements(), wanted)
+            if card is not None:
+                # The list can move between reading the screen and tapping
+                # (inline previews, banners); tap() reads the screen again,
+                # so check that what was tapped is the wanted video.
+                tapped = device.tap(*card.center)
+                parsed = parse_result_desc(tapped.desc)
                 if parsed and normalize_title(parsed[0]) == wanted:
-                    device.tap(*el.center)
                     result.opened_from_search = True
                     return True
-            device.swipe(width // 2, int(height * 0.8), width // 2, int(height * 0.3), 700)
+                result.notes.append(f"open from search: the list moved, tapped {tapped.label[:60]!r}; going back")
+                device.press_back()
+                sleep(2)
+                return False
+            device.swipe(width // 2, int(height * 0.7), width // 2, int(height * 0.25), 700)
             sleep(3)
         result.notes.append("open from search: video not found in the app's results")
         return False
     except NAV_ERRORS as exc:
         result.notes.append(f"open from search: {exc}")
         return False
+
+
+def _find_card(elements: list[UiElement], wanted: str) -> UiElement | None:
+    for el in elements:
+        parsed = parse_result_desc(el.desc)
+        if parsed and normalize_title(parsed[0]) == wanted:
+            return el
+    return None
 
 
 def normalize_title(title: str) -> str:
