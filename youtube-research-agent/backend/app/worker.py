@@ -6,13 +6,15 @@ import logging
 
 import redis
 from celery import Celery
+from celery.signals import worker_ready
 
 from app import runtime
 from app.agent import activity
 from app.agent.scheduler import campaigns_due
 from app.config import get_settings
 from app.db import session_scope
-from app.models import DeviceConnection, DeviceStatus, utcnow
+from sqlalchemy import select
+from app.models import DeviceConnection, DeviceStatus, ResearchSession, SessionStatus, utcnow
 from app.services.device import DeviceError
 from app.services import progress
 from app.services.devicefarm import LazyPhoneDevice
@@ -39,6 +41,40 @@ LOCK_TIMEOUT = settings.session_stale_after_minutes * 60
 
 def _redis() -> redis.Redis:
     return redis.Redis.from_url(settings.redis_url)
+
+
+@worker_ready.connect
+def _recover_after_restart(**_kwargs) -> None:
+    """This is the only worker and it runs one task at a time, so when it
+    starts no run can be in progress: a run that a restart or redeploy cut
+    off would otherwise keep the device lock (new runs skipped), stay
+    'running' until the stale timeout, and leave the phone on."""
+    try:
+        recover_interrupted_runs()
+    except Exception:  # noqa: BLE001 - never stop the worker from starting
+        log.exception("Recovery after restart failed")
+
+
+def recover_interrupted_runs() -> int:
+    _redis().delete(DEVICE_LOCK)
+    now = utcnow()
+    with session_scope() as db:
+        cut_off = db.scalars(select(ResearchSession).where(ResearchSession.status == SessionStatus.RUNNING)).all()
+        for s in cut_off:
+            s.status = SessionStatus.ABORTED
+            s.finished_at = now
+            s.error = "The worker restarted during this run; marked aborted"
+            activity.record(db, "session_aborted", s.error, campaign_id=s.campaign_id, session_id=s.id, level="warning")
+            progress.finish(s.campaign_id, "Run interrupted: the worker restarted")
+    power = runtime.build_phone_power()
+    if power is not None:
+        try:
+            if power.phone.status() not in ("stopped",):
+                power.phone.stop()
+                log.info("Stopped the DeviceFarm phone left on by an interrupted run")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Could not check/stop the phone after restart: %s", exc)
+    return len(cut_off)
 
 
 @celery_app.task(name="app.worker.scheduler_tick")

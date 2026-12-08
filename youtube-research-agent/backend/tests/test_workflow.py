@@ -502,3 +502,21 @@ def test_run_progress_queued_running_finished(client, fakes):
         activity.record(db, "agent_state", "later", campaign_id=cid)
     assert client.get(f"/api/campaigns/{cid}/progress").json()["state"] == "finished"
     progress._redis().delete(progress._key(cid))
+
+
+def test_worker_restart_releases_an_interrupted_run(client, monkeypatch):
+    from app import worker
+    from app.models import SessionStatus
+
+    cid = create(client)
+    with session_factory()() as db:
+        db.add(ResearchSession(campaign_id=cid, trigger="manual", status=SessionStatus.RUNNING))
+        db.commit()
+    worker._redis().set(worker.DEVICE_LOCK, "held-by-a-killed-run")
+    monkeypatch.setattr(worker.runtime, "build_phone_power", lambda: None)
+
+    assert worker.recover_interrupted_runs() == 1
+    assert not worker._redis().exists(worker.DEVICE_LOCK)
+    with session_factory()() as db:
+        s = db.scalars(select(ResearchSession)).one()
+        assert s.status == SessionStatus.ABORTED and "restarted" in s.error
