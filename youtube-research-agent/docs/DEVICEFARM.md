@@ -16,6 +16,15 @@ connector). For every research run and sample analysis the worker then:
 4. stops the phone, also when the run fails. A phone that was already running
    before the run (for example opened from the dashboard) is left running.
 
+Failure handling follows DeviceFarm's API reference (updated 2026-12-03):
+a stop is sent after every start attempt, also when the start failed or got
+no answer (`start_unconfirmed` may boot and bill the phone; a stop on a stopped
+phone is safe). `stop_failed`, `phone_busy` and `upstream_busy` stops are
+retried. 429/503 answers wait for `Retry-After`. A phone you started from the
+DeviceFarm dashboard is used as is and left running, but DeviceFarm itself stops
+such a phone after 10 idle minutes unless "Keep phones running 24/7" is on, so
+prefer letting the worker start it.
+
 If the phone cannot be started (for example no runtime minutes left), the run
 continues with the YouTube Data API only and the activity log says why. The
 5-minute health check only reads the phone's power state; it never starts it.

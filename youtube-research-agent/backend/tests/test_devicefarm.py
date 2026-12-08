@@ -11,19 +11,27 @@ PID = "phone-1"
 
 
 class FakeFarm:
-    def __init__(self, status="stopped", boots=2, adb_ready_after=1, fail_start=False):
+    def __init__(self, status="stopped", boots=2, adb_ready_after=1, fail_start=False,
+                 start_answer=None, stop_failures=0, busy_first=0):
         self.status = status
         self.boots = boots
         self.adb_ready_after = adb_ready_after
         self.fail_start = fail_start
         self.adb = False
         self.calls: list[tuple[str, str, dict | None]] = []
+        self.start_answer = start_answer
+        self.stop_failures = stop_failures
+        self.busy_first = busy_first
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         assert request.headers["authorization"] == "Bearer k"
         path = request.url.path.removeprefix(f"/api/v1/phones/{PID}")
         body = json.loads(request.content) if request.content else None
         self.calls.append((request.method, path, body))
+        if self.busy_first > 0:
+            self.busy_first -= 1
+            return httpx.Response(429, headers={"Retry-After": "2"},
+                                  json={"data": None, "error": {"code": "rate_limited", "message": "slow down"}})
         if (request.method, path) == ("GET", ""):
             if self.status == "starting":
                 self.boots -= 1
@@ -34,8 +42,13 @@ class FakeFarm:
             if self.fail_start:
                 return httpx.Response(402, json={"data": None, "error": {"message": "no runtime minutes left"}})
             self.status = "starting"
-            return httpx.Response(200, json={"data": {"id": PID, "status": "starting"}, "error": None})
+            if self.start_answer == "unconfirmed":
+                return httpx.Response(504, json={"data": None, "error": {"code": "start_unconfirmed", "message": "no answer"}})
+            return httpx.Response(202, json={"data": {"id": PID, "status": "starting"}, "error": None})
         if (request.method, path) == ("POST", "/stop"):
+            if self.stop_failures > 0:
+                self.stop_failures -= 1
+                return httpx.Response(502, json={"data": None, "error": {"code": "stop_failed", "message": "still billing"}})
             self.status = "stopped"
             return httpx.Response(200, json={"data": {"id": PID, "status": "stopped"}, "error": None})
         if (request.method, path) == ("PUT", "/adb"):
@@ -91,7 +104,8 @@ def test_start_failure_continues_without_phone():
     with power as address:
         assert address is None
     assert "no runtime minutes left" in (power.error or "")
-    assert not any(c[1] == "/stop" for c in farm.calls)
+    # A stop is always sent after a start attempt (safe on a stopped phone).
+    assert farm.calls[-1][:2] == ("POST", "/stop")
 
 
 def test_boot_timeout_is_an_error_and_phone_is_stopped():
@@ -111,3 +125,26 @@ def test_requires_key_and_phone():
 def test_max_minutes_is_kept_within_devicefarm_limits():
     assert PhonePower(phone(FakeFarm()), max_minutes=1).max_minutes == 5
     assert PhonePower(phone(FakeFarm()), max_minutes=5000).max_minutes == 1440
+
+
+def test_unconfirmed_start_is_still_stopped():
+    farm = FakeFarm(start_answer="unconfirmed")
+    power = PhonePower(phone(farm), max_minutes=10)
+    with power as address:
+        assert address is None
+    assert "start_unconfirmed" in (power.error or "")
+    assert farm.status == "stopped"
+
+
+def test_failed_stop_is_retried():
+    farm = FakeFarm(stop_failures=2)
+    with PhonePower(phone(farm), max_minutes=10):
+        pass
+    assert farm.status == "stopped"
+    assert sum(1 for c in farm.calls if c[1] == "/stop") == 3
+
+
+def test_rate_limit_is_waited_out():
+    farm = FakeFarm(status="running", busy_first=2)
+    with PhonePower(phone(farm), max_minutes=10) as address:
+        assert address == "1.2.3.4:27064"
