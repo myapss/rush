@@ -94,6 +94,12 @@ def scheduler_tick() -> list[int]:
     max_retries=5,
 )
 def run_research_session(self, campaign_id: int, trigger: str = "schedule") -> int | None:
+    if _is_redelivery(self):
+        # A run cut off by a worker restart comes back from the queue (acks_late).
+        # It was already marked aborted on start-up; replaying an old click or
+        # schedule tick would surprise the user and spend phone minutes.
+        log.info("Not replaying run for campaign %s after a worker restart", campaign_id)
+        return None
     # One session at a time: there is exactly one research phone.
     lock = _redis().lock(DEVICE_LOCK, timeout=LOCK_TIMEOUT, blocking=False)
     if not lock.acquire():
@@ -113,6 +119,11 @@ def run_research_session(self, campaign_id: int, trigger: str = "schedule") -> i
             lock.release()
         except redis.exceptions.LockError:
             pass
+
+
+def _is_redelivery(task) -> bool:
+    info = getattr(task.request, "delivery_info", None) or {}
+    return bool(info.get("redelivered"))
 
 
 @celery_app.task(name="app.worker.analyse_sample", autoretry_for=(YouTubeError,), retry_backoff=30, max_retries=3)

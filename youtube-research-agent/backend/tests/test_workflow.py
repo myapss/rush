@@ -520,3 +520,18 @@ def test_worker_restart_releases_an_interrupted_run(client, monkeypatch):
     with session_factory()() as db:
         s = db.scalars(select(ResearchSession)).one()
         assert s.status == SessionStatus.ABORTED and "restarted" in s.error
+
+
+def test_a_run_redelivered_after_a_restart_is_not_replayed(client, monkeypatch):
+    from app import worker
+
+    cid = create(client)
+    started = []
+    monkeypatch.setattr(worker, "_phone_for_run", lambda c: started.append(c))
+
+    worker.run_research_session.push_request(delivery_info={"redelivered": True})
+    try:
+        assert worker.run_research_session.run(cid, "manual") is None
+    finally:
+        worker.run_research_session.pop_request()
+    assert started == []
