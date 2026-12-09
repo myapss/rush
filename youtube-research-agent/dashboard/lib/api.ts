@@ -54,6 +54,8 @@ export interface AgentSettings {
   comment_drafts_enabled: boolean;
   daily_comment_post_limit: number;
   daily_app_lookup_limit: number;
+  ad_skip_after_seconds: number;
+  ads_watched_in_full_per_10: number;
 }
 
 export interface CampaignDetail {

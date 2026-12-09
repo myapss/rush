@@ -435,3 +435,43 @@ def test_mid_roll_ads_are_skipped_between_frames():
     res = watch_and_capture(dev, "https://www.youtube.com/watch?v=abc", 2400, 2, 3000, read_transcript=False,
                             sleep=NOSLEEP)
     assert res.ads_skipped == 1
+
+
+def test_ad_policy_plays_n_of_every_10_in_full_in_a_fixed_rotation():
+    from app.services.navigator import AdPolicy
+
+    ads = AdPolicy(watch_in_full_per_10=3)
+    pattern = []
+    for _ in range(20):
+        ads.ad_on_screen()
+        pattern.append(ads.current_full)
+        ads.ad_gone()
+    assert pattern == ([True] * 3 + [False] * 7) * 2
+
+
+def test_skip_waits_the_configured_seconds_first():
+    from app.services.navigator import AdPolicy, WatchResult, handle_interruptions
+
+    dev = FakeDevice()
+    dev.screens = [AD_WITH_NESTED_SKIP, AD_WITH_NESTED_SKIP]
+    _skip_returns_to_video(dev)
+    slept = []
+    res = WatchResult()
+    handle_interruptions(dev, res, slept.append, ads=AdPolicy(skip_after_seconds=8))
+    assert slept[0] == 8 and res.ads_skipped == 1
+
+
+def test_an_ad_chosen_to_play_in_full_is_not_skipped():
+    from app.services.navigator import AdPolicy, WatchResult, handle_interruptions
+
+    dev = FakeDevice()
+    dev.screens = [AD_WITH_NESTED_SKIP]
+    res = WatchResult()
+    ads = AdPolicy(watch_in_full_per_10=3)
+    handle_interruptions(dev, res, NOSLEEP, ads=ads)
+    assert res.ads_skipped == 0 and res.ads_watched == 1
+    assert not any(e.startswith("tap") for e in dev.log)
+    # Still the same ad at the next check: not counted again.
+    dev.screens = [AD_WITH_NESTED_SKIP]
+    handle_interruptions(dev, res, NOSLEEP, ads=ads)
+    assert res.ads_watched == 1 and ads.seen == 1

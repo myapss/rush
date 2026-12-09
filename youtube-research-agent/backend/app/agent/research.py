@@ -39,7 +39,7 @@ from app.services.claude import (
 )
 from app.services.device import DeviceController, DeviceError, Frame
 from app.config import get_settings
-from app.services.navigator import normalize_title, search_in_app, watch_and_capture
+from app.services.navigator import AdPolicy, normalize_title, search_in_app, watch_and_capture
 from app.services.youtube import (
     VideoInfo,
     YouTubeClient,
@@ -617,6 +617,8 @@ class ResearchAgent:
             watch_time_left = max(600, (get_settings().session_stale_after_minutes - 20) * 60)
             max_watch = settings.max_video_minutes_to_watch * 60
 
+            ads = AdPolicy(skip_after_seconds=settings.ad_skip_after_seconds,
+                           watch_in_full_per_10=settings.ads_watched_in_full_per_10)
             for video in videos:
                 self._check_running(db, campaign)
                 frames: list[Frame] = []
@@ -642,6 +644,7 @@ class ResearchAgent:
                             if settings.device_search_enabled and video.app_search_rank and video.search_query
                             else None,
                             sleep=self.sleep,
+                            ads=ads,
                         )
                         frames = watch.frames
                         watched_seconds = watch.watched_seconds

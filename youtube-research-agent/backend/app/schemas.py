@@ -72,6 +72,8 @@ class SettingsIn(BaseModel):
     comment_drafts_enabled: bool | None = None
     daily_comment_post_limit: int | None = Field(default=None, ge=0, le=50)
     daily_app_lookup_limit: int | None = Field(default=None, ge=0, le=50)
+    ad_skip_after_seconds: int | None = Field(default=None, ge=0, le=60)
+    ads_watched_in_full_per_10: int | None = Field(default=None, ge=0, le=10)
 
     @field_validator("operating_days")
     @classmethod
@@ -122,6 +124,8 @@ class SettingsOut(ORM):
     comment_drafts_enabled: bool
     daily_comment_post_limit: int
     daily_app_lookup_limit: int
+    ad_skip_after_seconds: int
+    ads_watched_in_full_per_10: int
 
 
 class CampaignOut(ORM):

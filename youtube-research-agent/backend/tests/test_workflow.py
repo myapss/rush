@@ -112,8 +112,11 @@ def test_in_app_search_ranks_results_and_full_video_watch(client, fakes, dispatc
     r = client.put(f"/api/campaigns/{cid}/settings", json={
         "device_search_enabled": True, "watch_full_video": True, "analyses_per_session": 3,
         "device_read_transcript": False,
+        "ad_skip_after_seconds": 5,
+        "ads_watched_in_full_per_10": 3,
     })
     assert r.status_code == 200 and r.json()["device_search_enabled"] and r.json()["watch_full_video"]
+    assert r.json()["ad_skip_after_seconds"] == 5 and r.json()["ads_watched_in_full_per_10"] == 3
     client.post(f"/api/campaigns/{cid}/start")
 
     typed = [e for e in device.log if e.startswith("type ")]

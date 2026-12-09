@@ -40,6 +40,7 @@ class WatchResult:
     frames: list[Frame] = field(default_factory=list)
     transcript: str | None = None
     ads_skipped: int = 0
+    ads_watched: int = 0
     popups_dismissed: int = 0
     notes: list[str] = field(default_factory=list)
     watched_seconds: int = 0
@@ -49,6 +50,8 @@ class WatchResult:
         parts = [f"{len(self.frames)} frames"]
         if self.ads_skipped:
             parts.append(f"{self.ads_skipped} ad(s) skipped")
+        if self.ads_watched:
+            parts.append(f"{self.ads_watched} ad(s) watched in full")
         if self.popups_dismissed:
             parts.append(f"{self.popups_dismissed} pop-up(s) dismissed")
         parts.append("transcript read" if self.transcript else "no transcript")
@@ -88,6 +91,33 @@ def dismiss_popups(device: DeviceController, result: WatchResult, sleep, max_tap
         sleep(1)
 
 
+@dataclass
+class AdPolicy:
+    """How ads are handled during a run (the user's settings, not randomness):
+    ads 1..watch_in_full_per_10 of every 10 play to the end; the others are
+    skipped `skip_after_seconds` after their Skip button appears."""
+
+    skip_after_seconds: int = 0
+    watch_in_full_per_10: int = 0
+    seen: int = 0
+    in_ad: bool = False
+    current_full: bool = False
+    waited: bool = False
+
+    def ad_on_screen(self) -> bool:
+        """Note that an ad is showing; True when it is a new ad."""
+        if self.in_ad:
+            return False
+        self.in_ad = True
+        self.waited = False
+        self.seen += 1
+        self.current_full = (self.seen - 1) % 10 < max(0, min(10, self.watch_in_full_per_10))
+        return True
+
+    def ad_gone(self) -> None:
+        self.in_ad = False
+
+
 AD_CHECK_EVERY_S = 30  # while watching, look for ads and pop-ups this often
 
 
@@ -115,21 +145,24 @@ def _ad_playing(elements: list[UiElement]) -> bool:
     )
 
 
-def watch_wait(device: DeviceController, result: WatchResult, sleep, seconds: int, navigate: bool) -> None:
+def watch_wait(device: DeviceController, result: WatchResult, sleep, seconds: int, navigate: bool,
+               ads: AdPolicy | None = None) -> None:
     """Keep watching for `seconds`, checking for ads and pop-ups every
-    AD_CHECK_EVERY_S, so mid-roll ads are skipped as they appear."""
+    AD_CHECK_EVERY_S, so mid-roll ads are handled as they appear."""
     left = seconds
     while left > 0:
         step = min(AD_CHECK_EVERY_S, left)
         sleep(step)
         left -= step
         if navigate and left > 0:
-            handle_interruptions(device, result, sleep, max_polls=4, quiet=True)
+            handle_interruptions(device, result, sleep, max_polls=4, quiet=True, ads=ads)
 
 
 def handle_interruptions(device: DeviceController, result: WatchResult, sleep, max_polls: int = 6,
-                         quiet: bool = False) -> int:
-    """Skip skippable ads and dismiss pop-ups. Returns seconds spent waiting."""
+                         quiet: bool = False, ads: AdPolicy | None = None) -> int:
+    """Skip skippable ads (per the AdPolicy) and dismiss pop-ups. Returns
+    seconds spent waiting."""
+    ads = ads if ads is not None else AdPolicy()
     waited = 0
     for _ in range(max_polls):
         try:
@@ -143,12 +176,24 @@ def handle_interruptions(device: DeviceController, result: WatchResult, sleep, m
             sleep(1)
             continue
         skip = _find_skip(elements)
-        if skip and _tap(device, skip, result, "skip ad"):
-            result.ads_skipped += 1
-            sleep(2)
-            continue
-        if not _ad_playing(elements):
+        if skip is None and not _ad_playing(elements):
+            ads.ad_gone()
             return waited
+        if ads.ad_on_screen() and ads.current_full:
+            result.ads_watched += 1
+        if ads.current_full:
+            return waited  # let this ad play; the next check comes AD_CHECK_EVERY_S later
+        if skip is not None:
+            if ads.skip_after_seconds > 0 and not ads.waited:
+                ads.waited = True
+                sleep(ads.skip_after_seconds)  # the user's "wait before skipping" setting
+                waited += ads.skip_after_seconds
+                continue  # read the screen again: the ad may have ended
+            if _tap(device, skip, result, "skip ad"):
+                result.ads_skipped += 1
+                ads.ad_gone()
+                sleep(2)
+                continue
         sleep(5)  # unskippable ad, or the skip button has not appeared yet
         waited += 5
     if not quiet:
@@ -229,6 +274,7 @@ def watch_and_capture(
     read_transcript: bool = True,
     open_from: tuple[str, str] | None = None,
     sleep=time.sleep,
+    ads: AdPolicy | None = None,
 ) -> WatchResult:
     """Play a video for a bounded research window, capture frames and
     (optionally) read the transcript panel. Playback is always stopped."""
@@ -240,6 +286,7 @@ def watch_and_capture(
     lead_in = min(6, max(window // (frames + 1), 2))
     interval = max((window - lead_in) // frames, 1)
     result = WatchResult()
+    ads = ads if ads is not None else AdPolicy()
 
     # Preferred: arrive like a viewer, via the app's search results (query, title).
     opened = bool(open_from) and navigate and open_from_search(device, open_from[0], open_from[1], result, sleep)
@@ -256,7 +303,7 @@ def watch_and_capture(
         sleep(lead_in)
         elapsed = lead_in
         if navigate:
-            handle_interruptions(device, result, sleep)
+            handle_interruptions(device, result, sleep, ads=ads)
         failures = 0
         for i in range(frames):
             try:
@@ -269,12 +316,12 @@ def watch_and_capture(
                     # The phone has gone away (e.g. stopped): do not sit out the window.
                     raise DeviceError(f"phone stopped responding while watching: {exc}") from exc
             if i < frames - 1:
-                watch_wait(device, result, sleep, interval, navigate)
+                watch_wait(device, result, sleep, interval, navigate, ads)
                 elapsed += interval
                 if navigate:
-                    handle_interruptions(device, result, sleep)  # mid-roll ads, pop-ups
+                    handle_interruptions(device, result, sleep, ads=ads)  # mid-roll ads, pop-ups
         if window > elapsed:
-            watch_wait(device, result, sleep, window - elapsed, navigate)  # to the end of the window
+            watch_wait(device, result, sleep, window - elapsed, navigate, ads)  # to the end of the window
             elapsed = window
         result.watched_seconds = elapsed
         if navigate and read_transcript:

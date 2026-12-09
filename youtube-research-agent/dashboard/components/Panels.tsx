@@ -514,6 +514,8 @@ const NUMBER_FIELDS: [NumKey, string][] = [
   ["max_video_minutes_to_watch", "Only watch videos shorter than (minutes)"],
   ["daily_comment_post_limit", "Max comments you can approve & post per day"],
   ["daily_app_lookup_limit", "Daily lookups of videos seen only in the app (≈101 quota units each)"],
+  ["ad_skip_after_seconds", "Wait before skipping an ad (seconds after Skip appears, 0-60)"],
+  ["ads_watched_in_full_per_10", "Ads played to the end, out of every 10 (0-10)"],
 ];
 
 export function SettingsPanel({

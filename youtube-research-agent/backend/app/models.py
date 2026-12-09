@@ -198,6 +198,10 @@ class AgentSettings(Base):
     daily_comment_post_limit: Mapped[int] = mapped_column(Integer, default=5, server_default="5")
     # API title lookups for videos seen only in the app (each costs ~101 quota units)
     daily_app_lookup_limit: Mapped[int] = mapped_column(Integer, default=10, server_default="10")
+    # Ads while watching: wait this many seconds after Skip appears, and let
+    # ads 1..N of every 10 play to the end (fixed rotation, not random)
+    ad_skip_after_seconds: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    ads_watched_in_full_per_10: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
     campaign: Mapped[Campaign] = relationship(back_populates="settings")
