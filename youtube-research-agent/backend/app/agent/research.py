@@ -631,6 +631,9 @@ class ResearchAgent:
                     and (window := self._watch_window(settings, video.duration_seconds)) <= watch_time_left
                     and (device_ok := self._device_ready(db) if device_ok is None else device_ok)
                 ):
+                    # Watching takes up to an hour: end the database transaction
+                    # first so no table stays locked meanwhile (migrations, the API).
+                    db.commit()
                     try:
                         watch = watch_and_capture(
                             self.device,  # type: ignore[arg-type]

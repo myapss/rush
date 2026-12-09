@@ -14,6 +14,8 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # Fail fast instead of queueing every settings read behind this ALTER.
+    op.execute("SET LOCAL lock_timeout = '20s'")
     op.add_column("agent_settings",
                   sa.Column("ad_skip_after_seconds", sa.Integer(), server_default="0", nullable=False))
     op.add_column("agent_settings",
