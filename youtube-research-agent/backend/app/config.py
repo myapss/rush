@@ -75,6 +75,10 @@ class Settings(BaseSettings):
     # DeviceFarm stops the phone at this deadline even if the worker dies.
     # A run that needs longer loses the phone and finishes without it.
     devicefarm_max_minutes: int = 30
+    # "https": drive the phone through DeviceFarm's HTTPS API (reliable).
+    # "adb": ADB first, HTTPS fallback. On DeviceFarm phones ADB has proved
+    # unreliable (refused connections, empty screen reads and screenshots).
+    devicefarm_transport: str = "https"
 
     # --- Posting approved comments (optional) ---------------------------
     # Google Cloud OAuth client (type "Web application") with the YouTube Data

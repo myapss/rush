@@ -151,8 +151,9 @@ class PhonePower:
     run continues without the phone; ``error`` says why.
     """
 
-    def __init__(self, phone: DeviceFarmPhone, max_minutes: int) -> None:
+    def __init__(self, phone: DeviceFarmPhone, max_minutes: int, use_adb: bool = True) -> None:
         self.phone = phone
+        self.use_adb = use_adb
         # DeviceFarm accepts 5..1440.
         self.max_minutes = max(5, min(1440, int(max_minutes)))
         self.started = False
@@ -178,6 +179,8 @@ class PhonePower:
             log.warning("DeviceFarm phone not available: %s", exc)
             return None
         self.running = True
+        if not self.use_adb:
+            return None  # driven over HTTPS; leave the ADB port closed
         try:
             return self.phone.enable_adb_address()
         except DeviceFarmError as exc:

@@ -21,7 +21,7 @@ def build_phone_power() -> PhonePower | None:
     if not devicefarm_enabled():
         return None
     phone = DeviceFarmPhone(s.devicefarm_api_key or "", s.devicefarm_phone_id or "", s.devicefarm_api_url)
-    return PhonePower(phone, s.devicefarm_max_minutes)
+    return PhonePower(phone, s.devicefarm_max_minutes, use_adb=s.devicefarm_transport.lower() == "adb")
 
 
 def build_device(address: str | None = None) -> AdbDeviceController | None:
@@ -44,7 +44,8 @@ def build_fallback_device(address: str | None, on_switch=None):
     s = get_settings()
     phone = DeviceFarmPhone(s.devicefarm_api_key or "", s.devicefarm_phone_id or "", s.devicefarm_api_url)
     rest = DeviceFarmRestController(phone, youtube_package=s.device_youtube_package)
-    return FallbackDeviceController(build_device(address) if address else None, rest, on_switch=on_switch)
+    use_adb = bool(address) and s.devicefarm_transport.lower() == "adb"
+    return FallbackDeviceController(build_device(address) if use_adb else None, rest, on_switch=on_switch)
 
 
 def build_agent(device_address: str | None = None, static_device: bool = True, device=None):

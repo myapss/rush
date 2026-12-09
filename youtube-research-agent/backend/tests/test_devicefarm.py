@@ -194,3 +194,12 @@ def test_lazy_phone_that_cannot_start_reports_and_is_not_retried():
     assert sum(1 for c in farm.calls if c[1] == "/start") == 1
     lazy.close()
     assert farm.calls[-1][:2] == ("POST", "/stop")
+
+
+def test_https_transport_leaves_adb_closed():
+    farm = FakeFarm()
+    power = PhonePower(phone(farm), 30, use_adb=False)
+    with power as address:
+        assert address is None and power.running
+    assert not any(path == "/adb" for _, path, _ in farm.calls)
+    assert farm.status == "stopped"
