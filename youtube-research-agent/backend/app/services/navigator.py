@@ -201,23 +201,72 @@ def handle_interruptions(device: DeviceController, result: WatchResult, sleep, m
     return waited
 
 
-def read_transcript_panel(device: DeviceController, result: WatchResult, sleep, pages: int = 6) -> str | None:
-    """Open description -> Show transcript, and read the transcript text."""
+TIMED_LINE = re.compile(
+    r"^(?:(\d+) hours?,? )?(?:(\d+) minutes?,? )?(\d+) seconds?\s+(.+)$", re.IGNORECASE | re.DOTALL
+)
+VIEWS_STAT = re.compile(r"\bviews?\b", re.IGNORECASE)
+
+
+def _timed_line(el: UiElement) -> tuple[int, str] | None:
+    """(second, text) for a transcript row such as
+    "1 minute, 9 seconds Inside we both know..." (the app's content-desc).
+    The player's progress bar ("16 seconds of 3 minutes 33 seconds") is not."""
+    if "SeekBar" in el.class_name or el.clickable:
+        return None
+    for raw in (el.desc, el.text):
+        m = TIMED_LINE.match(raw.strip()) if raw else None
+        if m:
+            h, mnt, sec, text = m.groups()
+            if text.lower().startswith("of "):
+                return None
+            return int(h or 0) * 3600 + int(mnt or 0) * 60 + int(sec), text.strip()
+    return None
+
+
+def _open_description(device: DeviceController, elements: list[UiElement], result: WatchResult) -> bool:
+    """Open the description panel: a '...more' button where the app labels
+    one, else the title block under the player (it carries no label; it is
+    the clickable area that also shows the view count)."""
+    button = find(elements, DESCRIPTION_BUTTON)
+    if button is not None:
+        return _tap(device, button, result, "open description")
+    blocks = [
+        e for e in elements
+        if e.clickable and not e.label and e.area > 0
+        and any(VIEWS_STAT.search(c.text) for c in e.walk() if c is not e and not c.clickable)
+    ]
+    if not blocks:
+        return False
+    block = min(blocks, key=lambda e: e.area)
+    x1, y1, x2, y2 = block.bounds
+    stat_tops = [c.bounds[1] for c in block.walk() if c is not block and VIEWS_STAT.search(c.text)]
+    title_bottom = min(stat_tops) if stat_tops else y1 + (y2 - y1) // 2
+    try:
+        device.tap((x1 + x2) // 2, y1 + max(10, (title_bottom - y1) // 2))  # the title line
+        return True
+    except NAV_ERRORS as exc:
+        result.notes.append(f"open description: {exc}")
+        return False
+
+
+def read_transcript_panel(device: DeviceController, result: WatchResult, sleep, pages: int = 8) -> str | None:
+    """Open the description -> "Show transcript" and read the transcript.
+    The panel opens at the current playback position, so it is scrolled up
+    to the start first, then read downwards."""
     try:
         elements = device.ui_elements()
     except DeviceError as exc:
         result.notes.append(f"transcript: cannot read screen: {exc}")
         return None
     width, height = _screen(elements)
-    button = find(elements, DESCRIPTION_BUTTON)
-    if button is None or not _tap(device, button, result, "open description"):
+    if not _open_description(device, elements, result):
         result.notes.append("transcript: description button not found")
         return None
     sleep(2)
     backs = 1
     try:
         transcript_btn = None
-        for _ in range(4):
+        for _ in range(5):
             elements = device.ui_elements()
             transcript_btn = find(elements, TRANSCRIPT_BUTTON)
             if transcript_btn:
@@ -231,22 +280,41 @@ def read_transcript_panel(device: DeviceController, result: WatchResult, sleep, 
         if not _tap(device, transcript_btn, result, "open transcript"):
             return None
         backs = 2
-        sleep(2)
-        lines: list[str] = []
+        sleep(3)
+
+        timed: dict[int, str] = {}
+        plain: list[str] = []
         seen = set(baseline)
-        for _ in range(pages):
+
+        def read_page() -> int:
             new = 0
             for el in device.ui_elements():
-                text = el.text.strip()
+                row = _timed_line(el)
+                if row is not None:
+                    if row[0] not in timed:
+                        timed[row[0]] = row[1]
+                        new += 1
+                    continue
+                text = el.text.strip()  # older app layout: text rows between timestamps
                 if len(text) < 2 or TIMESTAMP.match(text) or PANEL_CHROME.match(text) or text in seen:
                     continue
                 seen.add(text)
-                lines.append(text)
+                plain.append(text)
                 new += 1
-            if new == 0:
+            return new
+
+        read_page()
+        for _ in range(pages):  # up, towards the start of the video
+            device.swipe(width // 2, int(height * 0.45), width // 2, int(height * 0.85), 600)
+            sleep(1)
+            if read_page() == 0:
                 break
+        for _ in range(pages):  # then down, past where it opened
             device.swipe(width // 2, int(height * 0.85), width // 2, int(height * 0.45), 600)
             sleep(1)
+            if read_page() == 0:
+                break
+        lines = [timed[t] for t in sorted(timed)] if timed else plain
         if len(lines) < 3:
             result.notes.append("transcript: panel opened but little text was readable")
             return None

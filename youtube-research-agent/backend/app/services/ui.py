@@ -28,6 +28,8 @@ ENGAGEMENT_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+STAT_COUNT = re.compile(r"^[\d.,]+\s*[KMB]?\s+(likes?|comments?|views?|subscribers?|shares?)$", re.IGNORECASE)
+
 
 @dataclass
 class UiElement:
@@ -158,6 +160,10 @@ class EngagementGuard:
         if target is None:
             raise EngagementBlocked(f"No clickable element at ({x},{y}); tap refused")
         for node in target.walk():
+            # A plain count shown inside the tapped area ("19M likes") is a
+            # statistic, not a control; the controls themselves stay blocked.
+            if node is not target and not node.clickable and STAT_COUNT.match(node.label.strip()):
+                continue
             if ENGAGEMENT_PATTERNS.search(node.label):
                 raise EngagementBlocked(
                     f"Tap at ({x},{y}) refused: target looks like an engagement control ({node.label[:80]!r})"

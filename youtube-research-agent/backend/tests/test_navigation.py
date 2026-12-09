@@ -475,3 +475,62 @@ def test_an_ad_chosen_to_play_in_full_is_not_skipped():
     dev.screens = [AD_WITH_NESTED_SKIP]
     handle_interruptions(dev, res, NOSLEEP, ads=ads)
     assert res.ads_watched == 1 and ads.seen == 1
+
+
+WATCH_PAGE_UNLABELLED_TITLE = screen(
+    node(desc="Video player", bounds=(0, 66, 1080, 674)),
+    node(desc="0 minutes 16 seconds of 3 minutes 33 seconds", cls="android.widget.SeekBar", clickable=True,
+         bounds=(0, 622, 1080, 721)),
+    # The title block has no label; it holds the view/like counts.
+    node(clickable=True, bounds=(0, 674, 1080, 868), children=(
+        node(text="1.8B views", cls="android.widget.TextView", bounds=(314, 802, 485, 846)),
+        node(text="19M likes", cls="android.widget.TextView", bounds=(485, 802, 628, 846)),
+    )),
+    node(desc="like this video along with 19,534,548 other people", clickable=True, bounds=(515, 868, 628, 1000)),
+)
+DESCRIPTION_PANEL = screen(
+    node(desc="Video player", bounds=(0, 66, 1080, 674)),
+    node(desc="Show transcript", clickable=True, bounds=(44, 2006, 1036, 2116)),
+)
+
+
+def transcript_panel(*rows):
+    return screen(
+        node(desc="Video player", bounds=(0, 66, 1080, 674)),
+        node(desc="1 minute 0 seconds of 3 minutes 33 seconds", cls="android.widget.SeekBar", clickable=True,
+             bounds=(0, 622, 1080, 721)),
+        node(text="Transcript", bounds=(198, 741, 452, 805)),
+        *[node(desc=f"{t} {line}", bounds=(44, 842 + i * 200, 1036, 1000 + i * 200)) for i, (t, line) in enumerate(rows)],
+    )
+
+
+def test_transcript_read_from_the_real_app_layout():
+    from app.services.navigator import WatchResult, read_transcript_panel
+
+    dev = FakeDevice()
+    opened_mid_video = transcript_panel(("1 minute, 9 seconds", "Inside we both know"),
+                                        ("1 minute, 17 seconds", "And if you ask me"))
+    start = transcript_panel(("1 second", "We're no strangers to love"), ("18 seconds", "A full commitment"),
+                             ("43 seconds", "I just wanna tell you"))
+    dev.screens = [WATCH_PAGE_UNLABELLED_TITLE, DESCRIPTION_PANEL, DESCRIPTION_PANEL,
+                   opened_mid_video, start, start, opened_mid_video]
+    res = WatchResult()
+    text = read_transcript_panel(dev, res, NOSLEEP)
+    assert text.splitlines() == ["We're no strangers to love", "A full commitment", "I just wanna tell you",
+                                 "Inside we both know", "And if you ask me"], res.notes
+    taps = [e for e in dev.log if e.startswith("tap")]
+    assert taps[0].startswith("tap ") and "like this video" not in " ".join(taps)
+    assert "tap Show transcript" in taps
+
+
+def test_guard_still_refuses_like_controls_but_not_a_like_count():
+    from app.services.ui import EngagementBlocked, EngagementGuard, parse_ui_dump
+
+    g = EngagementGuard()
+    els = parse_ui_dump(WATCH_PAGE_UNLABELLED_TITLE)
+    assert g.check_tap(els, 540, 740).bounds == (0, 674, 1080, 868)  # title block with "19M likes" inside
+    with pytest.raises(EngagementBlocked):
+        g.check_tap(els, 570, 930)  # the like button
+    counted = parse_ui_dump(screen(node(text="19M likes", clickable=True, bounds=(0, 0, 300, 100))))
+    with pytest.raises(EngagementBlocked):
+        g.check_tap(counted, 100, 50)  # a clickable "likes" element is still treated as a control
