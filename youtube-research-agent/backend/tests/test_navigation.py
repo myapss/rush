@@ -375,3 +375,63 @@ def test_watch_stops_when_the_phone_goes_away():
         watch_and_capture(dev, "https://www.youtube.com/watch?v=abc", 1800, 6, 2400, navigate=False,
                           sleep=slept.append)
     assert sum(slept) < 1800 and dev.log[-1] == "stop"
+
+
+AD_WITH_NESTED_SKIP = screen(
+    node(desc="Video player", clickable=True, bounds=(0, 0, 1080, 600)),
+    node(text="Ad · 0:15", bounds=(20, 520, 200, 560)),
+    # The label is not clickable itself; its container is.
+    node(clickable=True, bounds=(820, 480, 1060, 560),
+         children=(node(text="Skip", bounds=(840, 490, 1040, 550)),)),
+)
+SPONSORED_CARD_BELOW = screen(
+    node(desc="Video player", clickable=True, bounds=(0, 0, 1080, 600)),
+    node(text="Sponsored", bounds=(30, 2000, 200, 2040)),
+    node(desc="Visit site", clickable=True, bounds=(550, 2100, 1040, 2200)),
+)
+
+
+def _skip_returns_to_video(dev):
+    orig = dev.tap
+
+    def tap(x, y):
+        target = orig(x, y)
+        dev._current = PLAYER  # the ad ends once Skip is tapped
+        dev.screens.clear()
+        return target
+
+    dev.tap = tap
+
+
+def test_nested_skip_label_is_tapped():
+    from app.services.navigator import WatchResult, handle_interruptions
+
+    dev = FakeDevice()
+    dev.screens = [AD_WITH_NESTED_SKIP]
+    _skip_returns_to_video(dev)
+    res = WatchResult()
+    handle_interruptions(dev, res, NOSLEEP)
+    assert res.ads_skipped == 1 and any(e.startswith("tap") for e in dev.log)
+
+
+def test_sponsored_card_under_the_video_is_not_an_ad():
+    from app.services.navigator import WatchResult, handle_interruptions
+
+    dev = FakeDevice()
+    dev.screens = [SPONSORED_CARD_BELOW]
+    res = WatchResult()
+    assert handle_interruptions(dev, res, NOSLEEP) == 0
+    assert not any(e.startswith("tap") for e in dev.log) and not res.notes
+
+
+def test_mid_roll_ads_are_skipped_between_frames():
+    from app.services.navigator import watch_and_capture
+
+    dev = FakeDevice()
+    # pre-roll check: clean; then 20 minutes between the two frames, with an
+    # ad appearing a few minutes in.
+    dev.screens = [PLAYER] * 6 + [AD_WITH_NESTED_SKIP]
+    _skip_returns_to_video(dev)
+    res = watch_and_capture(dev, "https://www.youtube.com/watch?v=abc", 2400, 2, 3000, read_transcript=False,
+                            sleep=NOSLEEP)
+    assert res.ads_skipped == 1
