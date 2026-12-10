@@ -30,7 +30,10 @@ celery_app.conf.update(
     task_track_started=True,
     timezone="UTC",
     beat_schedule={
-        "scheduler-tick": {"task": "app.worker.scheduler_tick", "schedule": float(settings.scheduler_tick_seconds)},
+        # A tick that waited behind a long run is stale: drop it instead of
+        # letting a backlog of ticks queue a burst of runs afterwards.
+        "scheduler-tick": {"task": "app.worker.scheduler_tick", "schedule": float(settings.scheduler_tick_seconds),
+                           "options": {"expires": float(settings.scheduler_tick_seconds)}},
         "device-health": {"task": "app.worker.refresh_device_status", "schedule": 300.0},
     },
 )
@@ -56,7 +59,10 @@ def _recover_after_restart(**_kwargs) -> None:
 
 
 def recover_interrupted_runs() -> int:
-    _redis().delete(DEVICE_LOCK)
+    r = _redis()
+    r.delete(DEVICE_LOCK)
+    for key in r.scan_iter("research:queued:*"):
+        r.delete(key)
     now = utcnow()
     with session_scope() as db:
         cut_off = db.scalars(select(ResearchSession).where(ResearchSession.status == SessionStatus.RUNNING)).all()
@@ -77,13 +83,28 @@ def recover_interrupted_runs() -> int:
     return len(cut_off)
 
 
+QUEUED_KEY = "research:queued:{}"
+
+
 @celery_app.task(name="app.worker.scheduler_tick")
 def scheduler_tick() -> list[int]:
     with session_scope() as db:
         due = campaigns_due(db, utcnow())
-    if due:
-        run_research_session.delay(due[0], "schedule")
+    if not due:
+        return []
+    r = _redis()
+    if r.exists(DEVICE_LOCK):
+        return []  # a run is in progress; it will be due again afterwards if needed
+    # At most one queued scheduled run per campaign.
+    if not r.set(QUEUED_KEY.format(due[0]), "1", nx=True, ex=LOCK_TIMEOUT):
+        return []
+    run_research_session.delay(due[0], "schedule")
     return due[:1]
+
+
+def _still_due(campaign_id: int) -> bool:
+    with session_scope() as db:
+        return campaign_id in campaigns_due(db, utcnow())
 
 
 @celery_app.task(
@@ -100,6 +121,11 @@ def run_research_session(self, campaign_id: int, trigger: str = "schedule") -> i
         # schedule tick would surprise the user and spend phone minutes.
         log.info("Not replaying run for campaign %s after a worker restart", campaign_id)
         return None
+    if trigger == "schedule":
+        _redis().delete(QUEUED_KEY.format(campaign_id))
+        if not _still_due(campaign_id):
+            log.info("Scheduled run for campaign %s is no longer due; not starting it", campaign_id)
+            return None
     # One session at a time: there is exactly one research phone.
     lock = _redis().lock(DEVICE_LOCK, timeout=LOCK_TIMEOUT, blocking=False)
     if not lock.acquire():

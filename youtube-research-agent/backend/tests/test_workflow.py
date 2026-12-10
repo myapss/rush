@@ -538,3 +538,40 @@ def test_a_run_redelivered_after_a_restart_is_not_replayed(client, monkeypatch):
     finally:
         worker.run_research_session.pop_request()
     assert started == []
+
+
+def test_scheduler_queues_at_most_one_run_and_none_during_a_run(client, monkeypatch):
+    from app import worker
+
+    cid = create(client)
+    r = worker._redis()
+    r.delete(worker.DEVICE_LOCK, worker.QUEUED_KEY.format(cid))
+    queued = []
+    monkeypatch.setattr(worker, "campaigns_due", lambda db, now: [cid])
+    monkeypatch.setattr(worker.run_research_session, "delay", lambda *a: queued.append(a))
+
+    assert worker.scheduler_tick.run() == [cid]
+    assert worker.scheduler_tick.run() == []  # already queued
+    assert queued == [(cid, "schedule")]
+
+    r.delete(worker.QUEUED_KEY.format(cid))
+    r.set(worker.DEVICE_LOCK, "busy")
+    try:
+        assert worker.scheduler_tick.run() == []  # a run is in progress
+    finally:
+        r.delete(worker.DEVICE_LOCK)
+    assert len(queued) == 1
+
+
+def test_a_scheduled_run_that_is_no_longer_due_does_nothing(client, monkeypatch):
+    from app import worker
+
+    cid = create(client)
+    started = []
+    monkeypatch.setattr(worker, "_still_due", lambda c: False)
+    monkeypatch.setattr(worker, "_phone_for_run", lambda c: started.append(c))
+    worker._redis().set(worker.QUEUED_KEY.format(cid), "1")
+    assert worker.run_research_session.run(cid, "schedule") is None
+    assert started == [] and not worker._redis().exists(worker.QUEUED_KEY.format(cid))
+    with session_factory()() as db:
+        assert db.scalar(select(func.count(ResearchSession.id))) == 0
