@@ -118,7 +118,10 @@ class AdPolicy:
         self.in_ad = False
 
 
-AD_CHECK_EVERY_S = 30  # while watching, look for ads and pop-ups this often
+AD_CHECK_EVERY_S = 30
+# Reading the transcript panel over DeviceFarm's HTTPS API takes ~3-4 minutes
+# of playback; skip it when less than this is left, so autoplay never starts.
+TRANSCRIPT_MIN_LEFT_S = 360  # while watching, look for ads and pop-ups this often
 
 
 def _find_skip(elements: list[UiElement]) -> UiElement | None:
@@ -343,16 +346,21 @@ def watch_and_capture(
     open_from: tuple[str, str] | None = None,
     sleep=time.sleep,
     ads: AdPolicy | None = None,
+    clock=time.monotonic,
 ) -> WatchResult:
     """Play a video for a bounded research window, capture frames and
-    (optionally) read the transcript panel. Playback is always stopped."""
+    (optionally) read the transcript panel. Playback is always stopped.
+
+    The transcript is read early (after the first frame), while the watch
+    page is in its normal state: near the end of a video the app shows end
+    screens and the description cannot be opened. Reading it takes a few
+    minutes of playback, which counts towards the window."""
     window = watch_seconds
     if duration_seconds:
         # Stop a few seconds before the end so autoplay never starts the next video.
         window = min(window, max(duration_seconds - 5, 5))
     frames = max(1, frames)
     lead_in = min(6, max(window // (frames + 1), 2))
-    interval = max((window - lead_in) // frames, 1)
     result = WatchResult()
     ads = ads if ads is not None else AdPolicy()
 
@@ -383,17 +391,23 @@ def watch_and_capture(
                 if failures >= 2:
                     # The phone has gone away (e.g. stopped): do not sit out the window.
                     raise DeviceError(f"phone stopped responding while watching: {exc}") from exc
+            if i == 0 and navigate and read_transcript:
+                if duration_seconds and duration_seconds - elapsed < TRANSCRIPT_MIN_LEFT_S:
+                    result.notes.append("transcript: video too short to read it before the end")
+                else:
+                    started = clock()
+                    result.transcript = read_transcript_panel(device, result, sleep)
+                    elapsed += int(clock() - started)  # the video kept playing meanwhile
             if i < frames - 1:
-                watch_wait(device, result, sleep, interval, navigate, ads)
-                elapsed += interval
+                wait = max(1, (window - elapsed) // (frames - 1 - i))
+                watch_wait(device, result, sleep, wait, navigate, ads)
+                elapsed += wait
                 if navigate:
                     handle_interruptions(device, result, sleep, ads=ads)  # mid-roll ads, pop-ups
         if window > elapsed:
             watch_wait(device, result, sleep, window - elapsed, navigate, ads)  # to the end of the window
             elapsed = window
         result.watched_seconds = elapsed
-        if navigate and read_transcript:
-            result.transcript = read_transcript_panel(device, result, sleep)
     finally:
         device.stop_playback()
     return result

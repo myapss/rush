@@ -534,3 +534,20 @@ def test_guard_still_refuses_like_controls_but_not_a_like_count():
     counted = parse_ui_dump(screen(node(text="19M likes", clickable=True, bounds=(0, 0, 300, 100))))
     with pytest.raises(EngagementBlocked):
         g.check_tap(counted, 100, 50)  # a clickable "likes" element is still treated as a control
+
+
+def test_transcript_is_read_early_and_skipped_on_short_videos():
+    from app.services.navigator import watch_and_capture
+
+    dev = FakeDevice()
+    start = transcript_panel(("1 second", "line one"), ("18 seconds", "line two"), ("43 seconds", "line three"))
+    dev.screens = [PLAYER, WATCH_PAGE_UNLABELLED_TITLE, DESCRIPTION_PANEL, DESCRIPTION_PANEL, start, start, start]
+    res = watch_and_capture(dev, "https://www.youtube.com/watch?v=abc", 1200, 3, 1500, sleep=NOSLEEP)
+    assert res.transcript and res.transcript.startswith("line one")
+    shots = [i for i, e in enumerate(dev.log) if e == "screenshot"]
+    opened = dev.log.index("tap Show transcript")
+    assert shots[0] < opened < shots[1]  # read after the first frame, not at the end
+
+    dev = FakeDevice()
+    res = watch_and_capture(dev, "https://www.youtube.com/watch?v=abc", 200, 3, 200, sleep=NOSLEEP)
+    assert res.transcript is None and any("too short" in n for n in res.notes)

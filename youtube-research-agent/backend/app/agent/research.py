@@ -61,6 +61,13 @@ def _clamp(value: int | None, lo: int, hi: int) -> int | None:
     return max(lo, min(hi, int(value)))
 
 
+def _transcript_reason(watch) -> str:
+    if watch.transcript:
+        return ""
+    why = [n for n in watch.notes if n.startswith("transcript")]
+    return f" ({why[0][:160]})" if why else ""
+
+
 def _review_from_info(info: VideoInfo, transcript: str | None = None) -> VideoForReview:
     return VideoForReview(
         video_id=info.video_id,
@@ -656,7 +663,7 @@ class ResearchAgent:
                         watch_time_left -= window
                         activity.record(
                             db, "watched", f"Watched '{video.title}' on device for ~{watched_seconds}s: "
-                            f"{watch.summary()}", campaign_id=campaign_id, session_id=session_id,
+                            f"{watch.summary()}" + _transcript_reason(watch), campaign_id=campaign_id, session_id=session_id,
                             data={"notes": watch.notes[:10], "ads_skipped": watch.ads_skipped},
                         )
                     except DeviceError as exc:
