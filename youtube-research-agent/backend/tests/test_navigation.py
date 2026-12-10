@@ -174,13 +174,14 @@ def test_navigator_skips_ads_dismisses_popups_and_reads_transcript():
         AD,                    # skip ad
         POPUP,                 # dismiss
         PLAYER,                # nothing more to handle
-        PLAYER,                # check between frames
+        PLAYER,                # no ad on screen: read the transcript now
         PLAYER,                # transcript: find "...more"
         DESCRIPTION,           # no transcript button yet -> swipe
         DESCRIPTION_WITH_TRANSCRIPT,
         TRANSCRIPT_1,
         TRANSCRIPT_2,
-        TRANSCRIPT_2,          # nothing new -> stop
+        TRANSCRIPT_2,          # nothing new -> stop scrolling up
+        TRANSCRIPT_2,          # nothing new -> stop scrolling down
     ]
     res = watch_and_capture(dev, URL, 60, 2, 600, sleep=NOSLEEP)
     assert res.ads_skipped == 1 and res.popups_dismissed == 1
@@ -202,7 +203,7 @@ def test_navigator_waits_out_unskippable_ads():
 
 def test_navigator_without_transcript_button_backs_out():
     dev = FakeDevice()
-    dev.screens = [PLAYER, PLAYER] + [DESCRIPTION] * 4
+    dev.screens = [PLAYER, PLAYER, PLAYER] + [DESCRIPTION] * 5
     res = watch_and_capture(dev, URL, 30, 1, 600, sleep=NOSLEEP)  # 1 frame: no between-frame check
     assert res.transcript is None
     assert any("Show transcript" in n for n in res.notes)
@@ -541,7 +542,8 @@ def test_transcript_is_read_early_and_skipped_on_short_videos():
 
     dev = FakeDevice()
     start = transcript_panel(("1 second", "line one"), ("18 seconds", "line two"), ("43 seconds", "line three"))
-    dev.screens = [PLAYER, WATCH_PAGE_UNLABELLED_TITLE, DESCRIPTION_PANEL, DESCRIPTION_PANEL, start, start, start]
+    dev.screens = [PLAYER, PLAYER, WATCH_PAGE_UNLABELLED_TITLE, DESCRIPTION_PANEL, DESCRIPTION_PANEL,
+                   start, start, start]
     res = watch_and_capture(dev, "https://www.youtube.com/watch?v=abc", 1200, 3, 1500, sleep=NOSLEEP)
     assert res.transcript and res.transcript.startswith("line one")
     shots = [i for i, e in enumerate(dev.log) if e == "screenshot"]
@@ -550,4 +552,42 @@ def test_transcript_is_read_early_and_skipped_on_short_videos():
 
     dev = FakeDevice()
     res = watch_and_capture(dev, "https://www.youtube.com/watch?v=abc", 200, 3, 200, sleep=NOSLEEP)
-    assert res.transcript is None and any("too short" in n for n in res.notes)
+    assert res.transcript is None and any("too little of the video left" in n for n in res.notes)
+
+
+def test_title_block_found_under_the_player_without_a_view_count():
+    from app.services.navigator import _title_block
+    from app.services.ui import parse_ui_dump
+
+    els = parse_ui_dump(screen(
+        node(desc="Video player", rid="com.google.android.youtube:id/watch_player", bounds=(0, 66, 1080, 876)),
+        node(desc="0 minutes 13 seconds of 15 minutes 4 seconds", cls="android.widget.SeekBar", clickable=True,
+             bounds=(0, 824, 1080, 923)),
+        node(clickable=True, bounds=(0, 876, 1080, 1070)),
+        node(clickable=True, bounds=(33, 1004, 205, 1048)),
+        node(desc="Stanford 2.22M subscribers", clickable=True, bounds=(33, 1070, 121, 1202)),
+        node(clickable=True, bounds=(33, 1224, 1047, 1450)),
+    ))
+    assert _title_block(els).bounds == (0, 876, 1080, 1070)
+
+
+def test_ad_text_is_never_taken_as_a_transcript():
+    from app.services.navigator import _transcript_rows
+    from app.services.ui import parse_ui_dump
+
+    ad = parse_ui_dump(screen(node(text="Sponsored"), node(text="Visit advertiser"), node(text="Sponsored · 0:01"),
+                              node(text="Suspension Parts Replacement!")))
+    assert _transcript_rows(ad) == []
+
+
+def test_transcript_waits_for_the_ad_to_end(monkeypatch):
+    from app.services import navigator
+
+    answers = [True, False]  # an ad at the first frame, gone by the second
+    monkeypatch.setattr(navigator, "_ad_on_screen", lambda device: answers.pop(0))
+    read_at = []
+    monkeypatch.setattr(navigator, "read_transcript_panel",
+                        lambda device, result, sleep: read_at.append(device.log.count("screenshot")) or "text")
+    dev = FakeDevice()
+    res = navigator.watch_and_capture(dev, "https://www.youtube.com/watch?v=abc", 1200, 3, 1500, sleep=NOSLEEP)
+    assert res.transcript == "text" and read_at == [2] and answers == []

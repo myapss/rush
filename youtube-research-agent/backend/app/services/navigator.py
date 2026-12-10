@@ -148,6 +148,14 @@ def _ad_playing(elements: list[UiElement]) -> bool:
     )
 
 
+def _ad_on_screen(device: DeviceController) -> bool:
+    try:
+        elements = device.ui_elements()
+    except DeviceError:
+        return True  # cannot tell: try later
+    return _find_skip(elements) is not None or _ad_playing(elements)
+
+
 def watch_wait(device: DeviceController, result: WatchResult, sleep, seconds: int, navigate: bool,
                ads: AdPolicy | None = None) -> None:
     """Keep watching for `seconds`, checking for ads and pop-ups every
@@ -226,6 +234,51 @@ def _timed_line(el: UiElement) -> tuple[int, str] | None:
     return None
 
 
+def _title_block(elements: list[UiElement]) -> UiElement | None:
+    """The clickable, unlabelled block holding the title: the one with the
+    view count inside it, or else the full-width block right under the
+    player (the count is not always exposed)."""
+    unlabelled = [e for e in elements if e.clickable and not e.label and e.area > 0]
+    with_views = [e for e in unlabelled
+                  if any(VIEWS_STAT.search(c.text) for c in e.walk() if c is not e and not c.clickable)]
+    if with_views:
+        return min(with_views, key=lambda e: e.area)
+    player = next((e for e in elements if e.desc == "Video player" or e.resource_id.endswith("watch_player")), None)
+    if player is None:
+        return None
+    width, _ = _screen(elements)
+    below = [e for e in unlabelled
+             if player.bounds[3] - 5 <= e.bounds[1] <= player.bounds[3] + 150
+             and (e.bounds[2] - e.bounds[0]) >= width * 0.9]
+    return min(below, key=lambda e: e.bounds[1]) if below else None
+
+
+def _clock_seconds(stamp: str) -> int:
+    seconds = 0
+    for part in stamp.split(":"):
+        seconds = seconds * 60 + int(part)
+    return seconds
+
+
+def _transcript_rows(elements: list[UiElement]) -> list[tuple[int, str]]:
+    """Transcript rows on screen, each with its time. Current app: one node
+    "1 minute, 9 seconds <text>". Older layout: a "1:09" node with the text
+    node beside it on the same line. Anything else is ignored."""
+    rows = [r for r in (_timed_line(e) for e in elements) if r is not None]
+    stamps = [e for e in elements if TIMESTAMP.match(e.text.strip())]
+    for stamp in stamps:
+        y1, y2 = stamp.bounds[1], stamp.bounds[3]
+        for e in elements:
+            text = e.text.strip()
+            if (e is stamp or len(text) < 2 or TIMESTAMP.match(text) or PANEL_CHROME.match(text)
+                    or e.bounds[0] < stamp.bounds[2] - 5):
+                continue
+            if y1 <= (e.bounds[1] + e.bounds[3]) // 2 <= y2:
+                rows.append((_clock_seconds(stamp.text.strip()), text))
+                break
+    return rows
+
+
 def _open_description(device: DeviceController, elements: list[UiElement], result: WatchResult) -> bool:
     """Open the description panel: a '...more' button where the app labels
     one, else the title block under the player (it carries no label; it is
@@ -233,14 +286,9 @@ def _open_description(device: DeviceController, elements: list[UiElement], resul
     button = find(elements, DESCRIPTION_BUTTON)
     if button is not None:
         return _tap(device, button, result, "open description")
-    blocks = [
-        e for e in elements
-        if e.clickable and not e.label and e.area > 0
-        and any(VIEWS_STAT.search(c.text) for c in e.walk() if c is not e and not c.clickable)
-    ]
-    if not blocks:
+    block = _title_block(elements)
+    if block is None:
         return False
-    block = min(blocks, key=lambda e: e.area)
     x1, y1, x2, y2 = block.bounds
     stat_tops = [c.bounds[1] for c in block.walk() if c is not block and VIEWS_STAT.search(c.text)]
     title_bottom = min(stat_tops) if stat_tops else y1 + (y2 - y1) // 2
@@ -279,31 +327,21 @@ def read_transcript_panel(device: DeviceController, result: WatchResult, sleep, 
         if transcript_btn is None:
             result.notes.append("transcript: no 'Show transcript' button (video may have no captions)")
             return None
-        baseline = {e.text.strip() for e in elements if e.text.strip()}
         if not _tap(device, transcript_btn, result, "open transcript"):
             return None
         backs = 2
         sleep(3)
 
+        # Only rows with their time ("1 minute, 9 seconds <text>") count: other
+        # text on screen (an ad, the description) is never taken as transcript.
         timed: dict[int, str] = {}
-        plain: list[str] = []
-        seen = set(baseline)
 
         def read_page() -> int:
             new = 0
-            for el in device.ui_elements():
-                row = _timed_line(el)
-                if row is not None:
-                    if row[0] not in timed:
-                        timed[row[0]] = row[1]
-                        new += 1
-                    continue
-                text = el.text.strip()  # older app layout: text rows between timestamps
-                if len(text) < 2 or TIMESTAMP.match(text) or PANEL_CHROME.match(text) or text in seen:
-                    continue
-                seen.add(text)
-                plain.append(text)
-                new += 1
+            for second, text in _transcript_rows(device.ui_elements()):
+                if second not in timed:
+                    timed[second] = text
+                    new += 1
             return new
 
         read_page()
@@ -317,7 +355,7 @@ def read_transcript_panel(device: DeviceController, result: WatchResult, sleep, 
             sleep(1)
             if read_page() == 0:
                 break
-        lines = [timed[t] for t in sorted(timed)] if timed else plain
+        lines = [timed[t] for t in sorted(timed)]
         if len(lines) < 3:
             result.notes.append("transcript: panel opened but little text was readable")
             return None
@@ -381,6 +419,7 @@ def watch_and_capture(
         if navigate:
             handle_interruptions(device, result, sleep, ads=ads)
         failures = 0
+        transcript_pending = navigate and read_transcript
         for i in range(frames):
             try:
                 result.frames.append(Frame(at_second=elapsed, jpeg=to_jpeg(device.screenshot())))
@@ -391,10 +430,12 @@ def watch_and_capture(
                 if failures >= 2:
                     # The phone has gone away (e.g. stopped): do not sit out the window.
                     raise DeviceError(f"phone stopped responding while watching: {exc}") from exc
-            if i == 0 and navigate and read_transcript:
+            if transcript_pending:
                 if duration_seconds and duration_seconds - elapsed < TRANSCRIPT_MIN_LEFT_S:
-                    result.notes.append("transcript: video too short to read it before the end")
-                else:
+                    transcript_pending = False
+                    result.notes.append("transcript: too little of the video left to read it before the end")
+                elif not _ad_on_screen(device):  # otherwise try again at the next frame
+                    transcript_pending = False
                     started = clock()
                     result.transcript = read_transcript_panel(device, result, sleep)
                     elapsed += int(clock() - started)  # the video kept playing meanwhile
@@ -408,6 +449,8 @@ def watch_and_capture(
             watch_wait(device, result, sleep, window - elapsed, navigate, ads)  # to the end of the window
             elapsed = window
         result.watched_seconds = elapsed
+        if transcript_pending:
+            result.notes.append("transcript: an ad was showing at every attempt")
     finally:
         device.stop_playback()
     return result
