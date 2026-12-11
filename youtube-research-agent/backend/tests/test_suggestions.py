@@ -37,7 +37,8 @@ class SuggestDevice(FakeDevice):
 
     def open_video(self, url: str) -> None:
         self.log.append(f"open {url}")
-        self.on = "seed"
+        # Pages keyed "id:<video id>" open for that video; anything else is "seed".
+        self.on = next((k for k in self.graph if k.startswith("id:") and k[3:] in url), "seed")
 
     def ui_elements(self):
         if self.screens:
@@ -240,3 +241,58 @@ def test_suggestions_wait_for_the_ad_before_pausing_and_reading(client, agent, f
     agent.run_session(cid)
     assert [r.title for r in suggested_rows(cid)] == ["Sourdough starter day 1", "Shaping a batard"]
     assert device.ad_reads == 0 and "pause" in device.log
+
+
+def test_next_start_is_used_when_the_first_has_no_new_suggestions(client, agent, fakes, dispatcher):
+    """Seen on a real phone: every run started under the same saved video, whose
+    suggestions had all been seen already, so later runs found nothing."""
+    from datetime import datetime, timezone
+
+    from app.models import Decision, VideoStatus
+
+    dispatcher.run_sessions_inline = False
+    cid = quota_used_campaign(client, suggestions_when_quota_out=True)
+    with session_factory()() as db:
+        db.add(DiscoveredVideo(campaign_id=cid, youtube_video_id="savedVid001", url="u", title="Saved bake",
+                               status=VideoStatus.ANALYSED, decision=Decision.SAVE,
+                               processed_at=datetime.now(timezone.utc)))
+        db.commit()
+    device = SuggestDevice({**GRAPH, "id:savedVid001": ["Saved bake"]})  # only itself: nothing new
+    agent.device = device
+    agent.run_session(cid)
+    opened = [e for e in device.log if e.startswith("open")]
+    assert "savedVid001" in opened[0] and "savedVid001" not in opened[1]
+    assert [r.title for r in suggested_rows(cid)] == ["Sourdough starter day 1", "Shaping a batard"]
+    with session_factory()() as db:
+        notes = [a.message for a in db.scalars(select(ActivityLog).where(ActivityLog.event == "suggestions"))]
+    assert any("starting again under" in n for n in notes), notes
+
+
+def player_and_card(top: int, title: str = "Shaping a batard") -> str:
+    return screen(
+        node(desc="Video player", clickable=True, bounds=(0, 0, 1080, 600)),
+        node(desc=card_desc(title), clickable=True, bounds=(0, top, 1080, top + 240)),
+        node(desc="Home", bounds=(0, 2340, 1080, 2400)),
+    )
+
+
+def test_a_card_at_the_bottom_edge_is_scrolled_up_before_the_tap():
+    """Seen on a real phone: a tap on a card's sliver at the bottom edge hit the
+    navigation bar and left YouTube."""
+    from app.services.navigator import tap_suggestion
+
+    dev = FakeDevice()
+    dev.screens = [player_and_card(2200), player_and_card(1200), player_and_card(700, "Other")]
+    assert tap_suggestion(dev, "Shaping a batard", WatchResult(), sleep=lambda s: None)
+    actions = [e for e in dev.log if e == "swipe" or e.startswith("tap")]
+    assert actions[0] == "swipe" and actions[1].startswith("tap") and "batard" in actions[1]
+
+
+def test_a_tap_that_opens_no_video_page_is_reported():
+    from app.services.navigator import tap_suggestion
+
+    dev = FakeDevice()
+    dev.screens = [player_and_card(1200), screen(node(desc="Home screen", bounds=(0, 0, 1080, 2400)))]
+    result = WatchResult()
+    assert not tap_suggestion(dev, "Shaping a batard", result, sleep=lambda s: None)
+    assert "no video page opened" in result.notes[-1]

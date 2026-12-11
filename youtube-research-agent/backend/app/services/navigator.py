@@ -748,6 +748,17 @@ def read_suggestions(device: DeviceController, result: WatchResult, sleep=time.s
     return cards[:max_cards]
 
 
+def on_watch_page(device: DeviceController) -> bool:
+    """Whether a video page (the player) is on screen."""
+    try:
+        return _player_bottom(device.ui_elements()) > 0
+    except DeviceError:
+        return False
+
+
+SAFE_TAP_BOTTOM = 0.8  # never tap a card whose middle is lower than this share of the screen
+
+
 def tap_suggestion(device: DeviceController, title: str, result: WatchResult, sleep=time.sleep,
                    pages: int = 3) -> bool:
     """Scroll to the suggested video titled `title` and tap it. The tap is
@@ -761,15 +772,25 @@ def tap_suggestion(device: DeviceController, title: str, result: WatchResult, sl
             top = _player_bottom(elements)
             card = next((e for e in elements if e.bounds[1] >= top
                          and (c := parse_card(e.desc)) is not None and normalize_title(c.title) == wanted), None)
-            if card is not None:
+            if card is not None and card.center[1] <= height * SAFE_TAP_BOTTOM:
                 tapped = device.tap(*card.center)
                 got = parse_result_desc(tapped.desc)
-                if got and normalize_title(got[0]) == wanted:
-                    return True
-                result.notes.append(f"suggestion: the list moved, tapped {tapped.label[:60]!r}; going back")
-                device.press_back()
+                if not (got and normalize_title(got[0]) == wanted):
+                    result.notes.append(f"suggestion: the list moved, tapped {tapped.label[:60]!r}; going back")
+                    device.press_back()
+                    sleep(2)
+                    return False
+                sleep(3)
+                if _player_bottom(device.ui_elements()) == 0:
+                    result.notes.append(f"suggestion: tapped {title[:60]!r} but no video page opened")
+                    return False
+                return True
+            if card is not None:
+                # Too close to the bottom edge: a tap there can land on the
+                # phone's navigation bar. Bring the card up a little first.
+                device.swipe(width // 2, int(height * 0.7), width // 2, int(height * 0.45), 600)
                 sleep(2)
-                return False
+                continue
             device.swipe(width // 2, int(height * 0.85), width // 2, int(height * 0.5), 600)
             sleep(2)
         result.notes.append("suggestion: card no longer on the page")

@@ -46,6 +46,7 @@ from app.services.navigator import (
     SuggestionCard,
     WatchResult,
     normalize_title,
+    on_watch_page,
     read_suggestions,
     search_in_app,
     tap_suggestion,
@@ -833,8 +834,8 @@ class ResearchAgent:
                                 session_id=session_id)
                 db.commit()
                 return
-            seed = self._suggestion_seed(db, campaign_id)
-            if seed is None:
+            seeds = self._suggestion_seeds(db, campaign_id)
+            if not seeds:
                 activity.record(db, "suggestions", "Suggestions mode: no analysed video to start from yet",
                                 campaign_id=campaign_id, session_id=session_id, level="warning")
                 db.commit()
@@ -842,7 +843,7 @@ class ResearchAgent:
             if not self._device_ready(db):
                 db.commit()
                 return
-            seed_id, current = seed
+            seed_id, current = seeds.pop(0)
             ctx = self._context(db, campaign)
             known = {normalize_title(t) for t in db.scalars(
                 select(DiscoveredVideo.title).where(DiscoveredVideo.campaign_id == campaign_id))}
@@ -861,16 +862,19 @@ class ResearchAgent:
                            watch_in_full_per_10=settings.ads_watched_in_full_per_10)
             missed_taps = 0
             try:
-                try:
-                    device.open_video(watch_url(seed_id))
-                except DeviceError:
-                    device.open_app(getattr(device, "youtube_package", None) or "com.google.android.youtube")
-                    self.sleep(3)
-                    device.open_video(watch_url(seed_id))
-                self.sleep(6)
-                if settings.device_navigation_enabled:
-                    wait_out_ads(device, nav, self.sleep, ads=ads)
-                device.pause_playback()
+                def open_start(video_id: str) -> None:
+                    try:
+                        device.open_video(watch_url(video_id))
+                    except DeviceError:
+                        device.open_app(getattr(device, "youtube_package", None) or "com.google.android.youtube")
+                        self.sleep(3)
+                        device.open_video(watch_url(video_id))
+                    self.sleep(6)
+                    if settings.device_navigation_enabled:
+                        wait_out_ads(device, nav, self.sleep, ads=ads)
+                    device.pause_playback()
+
+                open_start(seed_id)
                 while hops > 0:
                     self._check_running(db, campaign)
                     if settings.device_navigation_enabled:
@@ -878,10 +882,17 @@ class ResearchAgent:
                     cards = [c for c in read_suggestions(device, nav, self.sleep)
                              if normalize_title(c.title) not in known and (c.duration_seconds or 0) <= max_watch]
                     if not cards:
-                        activity.record(db, "suggestions", f"No new suggestions under '{current}' to follow"
-                                        + (f" ({'; '.join(nav.notes[-2:])})" if nav.notes else ""),
+                        note = f"No new suggestions under '{current}' to follow" + (
+                            f" ({'; '.join(nav.notes[-2:])})" if nav.notes else "")
+                        if not seeds:
+                            activity.record(db, "suggestions", note, campaign_id=campaign_id, session_id=session_id)
+                            break
+                        seed_id, current = seeds.pop(0)
+                        activity.record(db, "suggestions", f"{note}; starting again under '{current}'",
                                         campaign_id=campaign_id, session_id=session_id)
-                        break
+                        db.commit()
+                        open_start(seed_id)
+                        continue
                     by_id = {suggested_id(c.title, c.channel): c for c in cards}
                     reviews = [VideoForReview(
                         video_id=vid, title=c.title, channel_title=c.channel, description=_card_note(c), tags=[],
@@ -910,6 +921,11 @@ class ResearchAgent:
                     known.add(normalize_title(card.title))
                     if not tap_suggestion(device, card.title, nav, self.sleep):
                         missed_taps += 1
+                        if not on_watch_page(device):
+                            activity.record(db, "suggestions", f"The phone left the video page ({nav.notes[-1:]}); "
+                                            "stopping", campaign_id=campaign_id, session_id=session_id,
+                                            level="warning")
+                            break
                         if missed_taps >= 3:
                             activity.record(db, "suggestions", f"Could not open suggestions ({nav.notes[-1:]}); "
                                             "stopping", campaign_id=campaign_id, session_id=session_id,
@@ -971,24 +987,31 @@ class ResearchAgent:
                 except DeviceError:
                     pass
 
-    def _suggestion_seed(self, db: Session, campaign_id: int) -> tuple[str, str] | None:
-        """(video id, title) to start from: the latest saved video, else the
-        latest analysed one, else the sample (only real YouTube ids)."""
+    def _suggestion_seeds(self, db: Session, campaign_id: int, limit: int = 4) -> list[tuple[str, str]]:
+        """(video id, title) pairs to start from, best first: the latest saved
+        videos, then the latest analysed ones, then the sample (real YouTube
+        ids only). When one start has no new suggestions left, the next is used."""
+        seeds: list[tuple[str, str]] = []
         for decisions in ([Decision.SAVE], [Decision.SAVE, Decision.ANALYSE, Decision.COMMENT_DRAFT]):
-            row = db.execute(
+            rows = db.execute(
                 select(DiscoveredVideo.youtube_video_id, DiscoveredVideo.title)
                 .where(DiscoveredVideo.campaign_id == campaign_id, DiscoveredVideo.decision.in_(decisions),
                        ~DiscoveredVideo.youtube_video_id.startswith(SUGGESTED_PREFIX))
                 .order_by(DiscoveredVideo.processed_at.desc().nulls_last())
-                .limit(1)
-            ).first()
-            if row:
-                return row[0], row[1]
+                .limit(limit)
+            ).all()
+            seeds += [(r[0], r[1]) for r in rows]
         sample = db.execute(
             select(SampleVideo.youtube_video_id, SampleVideo.title)
             .where(SampleVideo.campaign_id == campaign_id).order_by(SampleVideo.id.desc()).limit(1)
         ).first()
-        return (sample[0], sample[1] or sample[0]) if sample else None
+        if sample:
+            seeds.append((sample[0], sample[1] or sample[0]))
+        unique: list[tuple[str, str]] = []
+        for seed in seeds:
+            if seed[0] not in {u[0] for u in unique}:
+                unique.append(seed)
+        return unique[:limit]
 
     def _identify_suggested(self, db: Session, campaign_id: int, session_id: int, lookups_left: int,
                             can_spend) -> int:
