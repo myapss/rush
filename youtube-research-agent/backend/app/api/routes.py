@@ -110,6 +110,8 @@ def create_campaign(
         agent_state=AgentState.INACTIVE,
     )
     campaign.settings = AgentSettings()
+    if body.settings is not None:
+        _apply_settings(campaign.settings, body.settings)
     db.add(campaign)
     db.flush()
     sample = SampleVideo(campaign_id=campaign.id, youtube_video_id=vid, url=watch_url(vid))
@@ -325,6 +327,24 @@ def run_progress(campaign_id: int, db: Session = Depends(get_db)) -> dict | None
 # --------------------------------------------------------------------------
 # Settings
 # --------------------------------------------------------------------------
+def _apply_settings(target: AgentSettings, body: SettingsIn) -> dict:
+    changes = body.model_dump(exclude_none=True)
+    for key, value in changes.items():
+        setattr(target, key, value or None if key == "phone_id" else value)
+    return changes
+
+
+@router.get("/settings/defaults")
+def settings_defaults() -> dict:
+    """The settings a new campaign starts with, for the create form."""
+    out = {}
+    for name in SettingsIn.model_fields:
+        col = AgentSettings.__table__.columns.get(name)
+        default = col.default.arg if col is not None and col.default is not None else None
+        out[name] = default(None) if callable(default) else default
+    return out
+
+
 @router.get("/campaigns/{campaign_id}/settings", response_model=SettingsOut)
 def get_agent_settings(campaign_id: int, db: Session = Depends(get_db)):
     return _campaign(db, campaign_id).settings
@@ -333,9 +353,7 @@ def get_agent_settings(campaign_id: int, db: Session = Depends(get_db)):
 @router.put("/campaigns/{campaign_id}/settings", response_model=SettingsOut)
 def update_agent_settings(campaign_id: int, body: SettingsIn, db: Session = Depends(get_db)):
     c = _campaign(db, campaign_id)
-    changes = body.model_dump(exclude_none=True)
-    for key, value in changes.items():
-        setattr(c.settings, key, value or None if key == "phone_id" else value)
+    changes = _apply_settings(c.settings, body)
     activity.record(db, "settings_changed", f"Settings updated: {', '.join(changes) or 'no changes'}",
                     campaign_id=c.id, data=changes)
     db.commit()

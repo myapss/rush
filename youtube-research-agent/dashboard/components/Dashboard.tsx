@@ -7,11 +7,12 @@ import {
   compact,
   when,
   type Campaign,
+  type AgentSettings,
   type CampaignDetail,
   type Device,
   type Status,
 } from "@/lib/api";
-import { ActivityPanel, DraftsPanel, HistoryPanel, ReportsPanel, SettingsPanel, VideosPanel } from "./Panels";
+import { ActivityPanel, DraftsPanel, HistoryPanel, ReportsPanel, SettingsFields, SettingsPanel, VideosPanel } from "./Panels";
 
 const POLL_MS = 10_000;
 
@@ -529,6 +530,12 @@ function NewCampaign({ onCreated, onCancel }: { onCreated: (id: number) => void;
   const [keywords, setKeywords] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [settings, setSettings] = useState<AgentSettings | null>(null);
+  useEffect(() => {
+    api<AgentSettings>("/settings/defaults")
+      .then(setSettings)
+      .catch(() => setSettings(null));
+  }, []);
   return (
     <section className="card">
       <h2>Start a research campaign</h2>
@@ -545,6 +552,7 @@ function NewCampaign({ onCreated, onCancel }: { onCreated: (id: number) => void;
                 niche,
                 sample_url: sample,
                 keywords: keywords.split(",").map((k) => k.trim()).filter(Boolean),
+                ...(settings ? { settings } : {}),
               },
             });
             onCreated(c.id);
@@ -567,6 +575,14 @@ function NewCampaign({ onCreated, onCancel }: { onCreated: (id: number) => void;
           Keywords (optional, comma separated)
           <input value={keywords} onChange={(e) => setKeywords(e.target.value)} />
         </label>
+        {settings ? (
+          <details open className="settings">
+            <summary>Phone and settings (you can change them later in Settings)</summary>
+            <SettingsFields form={settings} setForm={setSettings} />
+          </details>
+        ) : (
+          <p className="small muted">Loading settings… (the campaign starts with the defaults if they don&apos;t load)</p>
+        )}
         {error && <p className="error-text">{error}</p>}
         <div className="buttons">
           <button type="submit" disabled={busy}>

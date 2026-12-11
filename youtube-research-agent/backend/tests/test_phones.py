@@ -155,3 +155,14 @@ def test_no_install_when_youtube_is_there():
                           sleep=lambda s: None)
     dev._ensure()
     assert power.phone.installed == []
+
+
+def test_campaign_created_with_its_settings_and_phone(client):
+    defaults = client.get("/api/settings/defaults").json()
+    assert defaults["daily_session_limit"] == 12 and defaults["phone_id"] is None
+    body = {"niche": "school drama stories", "sample_url": "https://www.youtube.com/watch?v=UF8uR6Z6KLc",
+            "settings": {**defaults, "phone_id": "p2", "watch_full_video": True, "daily_session_limit": 30}}
+    cid = client.post("/api/campaigns", json=body).json()["id"]
+    got = client.get(f"/api/campaigns/{cid}/settings").json()
+    assert (got["phone_id"], got["watch_full_video"], got["daily_session_limit"]) == ("p2", True, 30)
+    assert got["frames_per_video"] == 4  # untouched default

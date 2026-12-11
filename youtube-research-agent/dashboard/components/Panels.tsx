@@ -531,12 +531,6 @@ export function SettingsPanel({
   const [form, setForm] = useState<AgentSettings>(settings);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [phones, setPhones] = useState<PhonesResponse | null>(null);
-  useEffect(() => {
-    api<PhonesResponse>("/phones")
-      .then(setPhones)
-      .catch((e) => setPhones({ phones: [], default_phone_id: null, error: (e as Error).message }));
-  }, []);
   return (
     <form
       className="settings"
@@ -552,6 +546,32 @@ export function SettingsPanel({
         }
       }}
     >
+      <SettingsFields form={form} setForm={setForm} />
+      {err && <p className="error-text">{err}</p>}
+      <div className="buttons">
+        <button type="submit">Save settings</button>
+        {msg && <span className="small muted">{msg}</span>}
+      </div>
+    </form>
+  );
+}
+
+/** Every campaign setting, phone included: used by the Settings tab and the new-campaign form. */
+export function SettingsFields({
+  form,
+  setForm,
+}: {
+  form: AgentSettings;
+  setForm: (f: AgentSettings) => void;
+}) {
+  const [phones, setPhones] = useState<PhonesResponse | null>(null);
+  useEffect(() => {
+    api<PhonesResponse>("/phones")
+      .then(setPhones)
+      .catch((e) => setPhones({ phones: [], default_phone_id: null, error: (e as Error).message }));
+  }, []);
+  return (
+    <>
       <label>
         Phone for this campaign&apos;s runs
         <select
@@ -660,11 +680,6 @@ export function SettingsPanel({
         />
         Generate comment drafts for human review (never posted automatically)
       </label>
-      {err && <p className="error-text">{err}</p>}
-      <div className="buttons">
-        <button type="submit">Save settings</button>
-        {msg && <span className="small muted">{msg}</span>}
-      </div>
-    </form>
+    </>
   );
 }

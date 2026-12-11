@@ -15,6 +15,8 @@ class CampaignCreate(BaseModel):
     niche: str = Field(min_length=2, max_length=500)
     keywords: list[str] = Field(default_factory=list)
     sample_url: str = Field(min_length=5, max_length=500)
+    # Settings to start with (phone included); omitted fields keep the defaults
+    settings: "SettingsIn | None" = None
 
     @field_validator("keywords")
     @classmethod
@@ -269,3 +271,6 @@ class DeviceOut(ORM):
     last_seen_at: datetime | None
     last_checked_at: datetime | None
     last_error: str | None
+
+
+CampaignCreate.model_rebuild()
