@@ -874,25 +874,33 @@ class ResearchAgent:
                         wait_out_ads(device, nav, self.sleep, ads=ads)
                     device.pause_playback()
 
+                def next_start(note: str) -> bool:
+                    """Nothing to follow here: start again under the next video, if any."""
+                    nonlocal seed_id, current
+                    if not seeds:
+                        activity.record(db, "suggestions", f"{note}; stopping", campaign_id=campaign_id,
+                                        session_id=session_id)
+                        return False
+                    seed_id, current = seeds.pop(0)
+                    activity.record(db, "suggestions", f"{note}; starting again under '{current}'",
+                                    campaign_id=campaign_id, session_id=session_id)
+                    db.commit()
+                    open_start(seed_id)
+                    return True
+
                 open_start(seed_id)
                 while hops > 0:
                     self._check_running(db, campaign)
                     if settings.device_navigation_enabled:
                         wait_out_ads(device, nav, self.sleep, ads=ads)  # e.g. an ad after the last video
-                    cards = [c for c in read_suggestions(device, nav, self.sleep)
+                    cards = [c for c in read_suggestions(device, nav, self.sleep, pages=4)
                              if normalize_title(c.title) not in known and (c.duration_seconds or 0) <= max_watch]
                     if not cards:
                         note = f"No new suggestions under '{current}' to follow" + (
                             f" ({'; '.join(nav.notes[-2:])})" if nav.notes else "")
-                        if not seeds:
-                            activity.record(db, "suggestions", note, campaign_id=campaign_id, session_id=session_id)
-                            break
-                        seed_id, current = seeds.pop(0)
-                        activity.record(db, "suggestions", f"{note}; starting again under '{current}'",
-                                        campaign_id=campaign_id, session_id=session_id)
-                        db.commit()
-                        open_start(seed_id)
-                        continue
+                        if next_start(note):
+                            continue
+                        break
                     by_id = {suggested_id(c.title, c.channel): c for c in cards}
                     reviews = [VideoForReview(
                         video_id=vid, title=c.title, channel_title=c.channel, description=_card_note(c), tags=[],
@@ -907,9 +915,10 @@ class ResearchAgent:
                     best = next(((score, i) for score, i in ranked if score >= threshold), None)
                     if best is None:
                         top = ranked[0][0] if ranked else 0
-                        activity.record(db, "suggestions", f"None of the {len(cards)} suggestions under '{current}' "
-                                        f"is relevant enough (best {top}/100, minimum {threshold}); stopping",
-                                        campaign_id=campaign_id, session_id=session_id)
+                        note = (f"None of the {len(cards)} suggestions under '{current}' "
+                                f"is relevant enough (best {top}/100, minimum {threshold})")
+                        if next_start(note):
+                            continue
                         break
                     score, item = best
                     card = by_id[item.video_id]

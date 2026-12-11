@@ -243,9 +243,14 @@ def test_suggestions_wait_for_the_ad_before_pausing_and_reading(client, agent, f
     assert device.ad_reads == 0 and "pause" in device.log
 
 
-def test_next_start_is_used_when_the_first_has_no_new_suggestions(client, agent, fakes, dispatcher):
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("under_saved", [["Saved bake"], ["Celebrity gossip roundup"]],
+                         ids=["nothing-new", "nothing-relevant"])
+def test_next_start_is_used_when_the_first_has_nothing_to_follow(client, agent, fakes, dispatcher, under_saved):
     """Seen on a real phone: every run started under the same saved video, whose
-    suggestions had all been seen already, so later runs found nothing."""
+    suggestions had all been seen already (or were off-niche), so runs found nothing."""
     from datetime import datetime, timezone
 
     from app.models import Decision, VideoStatus
@@ -257,7 +262,7 @@ def test_next_start_is_used_when_the_first_has_no_new_suggestions(client, agent,
                                status=VideoStatus.ANALYSED, decision=Decision.SAVE,
                                processed_at=datetime.now(timezone.utc)))
         db.commit()
-    device = SuggestDevice({**GRAPH, "id:savedVid001": ["Saved bake"]})  # only itself: nothing new
+    device = SuggestDevice({**GRAPH, "id:savedVid001": under_saved})
     agent.device = device
     agent.run_session(cid)
     opened = [e for e in device.log if e.startswith("open")]
