@@ -200,6 +200,26 @@ auth, the YouTube client, the ADB controller, and the Claude request shape.
    **Submit another sample** adds a new reference video, and its queries are
    tried first.
 
+## Suggestions mode (optional)
+
+Settings checkbox: **When the YouTube quota budget is used up, keep researching
+from YouTube's suggestions on the phone**. When a campaign's daily quota
+budget is spent, the session starts from the campaign's latest saved (or
+analysed) video on the phone, reads the video cards YouTube suggests under
+it (title, channel, length, views, age), lets Claude pick the most relevant
+one above *Minimum relevance to analyse*, taps it (the tap is checked), watches
+it and decides, then continues from that video's suggestions. It stops at the
+session's analysis cap, the daily watch/discovery limits, the session's
+watching time, or when no suggestion is relevant enough. No YouTube API quota
+is used.
+
+The app does not show a video's id, so these videos are stored under a
+temporary `app-…` id with the card's rounded numbers, and get no comment
+drafts (a comment needs the real id). On a later day with quota to spare, the
+agent looks each one up by exact title and channel (≈101 units, within *Daily
+lookups of videos seen only in the app*) and fills in the real id and exact
+stats. Watching is the only action; the engagement guard is unchanged.
+
 ## Setting up Approve & post (optional)
 
 1. In [Google Cloud Console](https://console.cloud.google.com/): create or pick

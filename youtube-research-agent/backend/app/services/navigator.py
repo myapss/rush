@@ -385,6 +385,8 @@ def watch_and_capture(
     sleep=time.sleep,
     ads: AdPolicy | None = None,
     clock=time.monotonic,
+    already_open: bool = False,
+    keep_page: bool = False,
 ) -> WatchResult:
     """Play a video for a bounded research window, capture frames and
     (optionally) read the transcript panel. Playback is always stopped.
@@ -392,7 +394,11 @@ def watch_and_capture(
     The transcript is read early (after the first frame), while the watch
     page is in its normal state: near the end of a video the app shows end
     screens and the description cannot be opened. Reading it takes a few
-    minutes of playback, which counts towards the window."""
+    minutes of playback, which counts towards the window.
+
+    already_open: the video is already playing (tapped from the suggestions),
+    so nothing is opened. keep_page: pause at the end instead of closing the
+    app, so the watch page and its suggestions stay on screen."""
     window = watch_seconds
     if duration_seconds:
         # Stop a few seconds before the end so autoplay never starts the next video.
@@ -403,7 +409,8 @@ def watch_and_capture(
     ads = ads if ads is not None else AdPolicy()
 
     # Preferred: arrive like a viewer, via the app's search results (query, title).
-    opened = bool(open_from) and navigate and open_from_search(device, open_from[0], open_from[1], result, sleep)
+    opened = already_open or (
+        bool(open_from) and navigate and open_from_search(device, open_from[0], open_from[1], result, sleep))
     if not opened:
         try:
             device.open_video(url)
@@ -452,7 +459,10 @@ def watch_and_capture(
         if transcript_pending:
             result.notes.append("transcript: an ad was showing at every attempt")
     finally:
-        device.stop_playback()
+        if keep_page:
+            device.pause_playback()
+        else:
+            device.stop_playback()
     return result
 
 
@@ -611,3 +621,127 @@ def _find_card(elements: list[UiElement], wanted: str) -> UiElement | None:
 
 def normalize_title(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
+
+
+# ---------------------------------------------------------------- suggestions
+SUGGESTION_VIEWS = re.compile(r"^([\d.,]+)\s*([KMB]?)\s+views?$", re.IGNORECASE)
+AGE_PART = re.compile(r"\b(second|minute|hour|day|week|month|year)s?\s+ago$", re.IGNORECASE)
+DURATION_UNIT = re.compile(r"(\d+)\s+(hour|minute|second)s?", re.IGNORECASE)
+
+
+@dataclass
+class SuggestionCard:
+    """A video card as the app shows it (title, channel, length, views, age).
+    The app does not show the video's id."""
+
+    rank: int
+    title: str
+    channel: str | None
+    duration_seconds: int | None = None
+    views: int | None = None
+    age: str | None = None
+
+
+def _views(text: str) -> int | None:
+    m = SUGGESTION_VIEWS.match(text.strip())
+    if not m:
+        return None
+    number = float(m.group(1).replace(",", ""))
+    return int(number * {"": 1, "K": 1_000, "M": 1_000_000, "B": 1_000_000_000}[m.group(2).upper()])
+
+
+def parse_card(desc: str, rank: int = 0) -> SuggestionCard | None:
+    """A video card's content description, e.g.
+    "<title> - 12 minutes, 4 seconds - Go to channel <name> - 2.1M views - 3 years ago - play video".
+    Live streams (no length) and Shorts are not cards to watch."""
+    parsed = parse_result_desc(desc)
+    if parsed is None:
+        return None
+    card = SuggestionCard(rank=rank, title=parsed[0], channel=parsed[1])
+    for part in (p.strip() for p in desc.split(" - ")[1:]):
+        if card.duration_seconds is None and DURATION_PART.match(part):
+            mult = {"hour": 3600, "minute": 60, "second": 1}
+            card.duration_seconds = sum(int(n) * mult[u.lower()] for n, u in DURATION_UNIT.findall(part))
+        elif card.views is None and _views(part) is not None:
+            card.views = _views(part)
+        elif card.age is None and AGE_PART.search(part):
+            card.age = part
+    return card if card.duration_seconds else None
+
+
+def _player_bottom(elements: list[UiElement]) -> int:
+    player = next((e for e in elements if e.desc == "Video player" or e.resource_id.endswith("watch_player")), None)
+    return player.bounds[3] if player else 0
+
+
+def read_suggestions(device: DeviceController, result: WatchResult, sleep=time.sleep,
+                     pages: int = 2, max_cards: int = 12) -> list[SuggestionCard]:
+    """Read the video cards YouTube suggests under the player on the current
+    watch page, scrolling the list a little, then scroll back to the top so
+    the page is as it was. Nothing is tapped."""
+    cards: list[SuggestionCard] = []
+    seen: set[str] = set()
+    swipes = 0
+    try:
+        for page in range(pages + 1):
+            dismiss_popups(device, result, sleep)
+            elements = device.ui_elements()
+            width, height = _screen(elements)
+            top = _player_bottom(elements)
+            for el in elements:
+                if el.bounds[1] < top:
+                    continue
+                card = parse_card(el.desc, rank=len(cards) + 1)
+                if card is None or normalize_title(card.title) in seen:
+                    continue
+                seen.add(normalize_title(card.title))
+                cards.append(card)
+            if len(cards) >= max_cards or page == pages:
+                break
+            # Scroll the list under the player (which stays at the top).
+            device.swipe(width // 2, int(height * 0.85), width // 2, int(height * 0.5), 600)
+            swipes += 1
+            sleep(2)
+    except NAV_ERRORS as exc:
+        result.notes.append(f"suggestions: {exc}")
+    finally:
+        for _ in range(swipes):
+            try:
+                elements = device.ui_elements()
+                width, height = _screen(elements)
+                device.swipe(width // 2, int(height * 0.5), width // 2, int(height * 0.85), 600)
+                sleep(1)
+            except DeviceError:
+                break
+    return cards[:max_cards]
+
+
+def tap_suggestion(device: DeviceController, title: str, result: WatchResult, sleep=time.sleep,
+                   pages: int = 3) -> bool:
+    """Scroll to the suggested video titled `title` and tap it. The tap is
+    checked: if the list moved and another video was opened, go back and
+    report False."""
+    wanted = normalize_title(title)
+    try:
+        for _ in range(pages + 1):
+            elements = device.ui_elements()
+            width, height = _screen(elements)
+            top = _player_bottom(elements)
+            card = next((e for e in elements if e.bounds[1] >= top
+                         and (c := parse_card(e.desc)) is not None and normalize_title(c.title) == wanted), None)
+            if card is not None:
+                tapped = device.tap(*card.center)
+                got = parse_result_desc(tapped.desc)
+                if got and normalize_title(got[0]) == wanted:
+                    return True
+                result.notes.append(f"suggestion: the list moved, tapped {tapped.label[:60]!r}; going back")
+                device.press_back()
+                sleep(2)
+                return False
+            device.swipe(width // 2, int(height * 0.85), width // 2, int(height * 0.5), 600)
+            sleep(2)
+        result.notes.append("suggestion: card no longer on the page")
+        return False
+    except NAV_ERRORS as exc:
+        result.notes.append(f"suggestion: {exc}")
+        return False

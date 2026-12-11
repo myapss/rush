@@ -98,12 +98,24 @@ def can_discover(usage: DailyUsage, settings: AgentSettings) -> bool:
     )
 
 
+def can_follow_suggestions(usage: DailyUsage, settings: AgentSettings) -> bool:
+    """Suggestions mode: with the quota budget used up, the phone keeps
+    researching from YouTube's suggestions (no quota), within the discovery
+    and watch limits."""
+    return (
+        settings.suggestions_when_quota_out
+        and settings.watch_enabled
+        and usage.discovered < settings.daily_discovery_limit
+        and usage.watched < settings.daily_watch_limit
+    )
+
+
 def limit_reached(usage: DailyUsage, settings: AgentSettings, pending_candidates: int) -> str | None:
     """Return a human-readable reason if a limit that blocks a new session is reached."""
     if usage.sessions >= settings.daily_session_limit:
         return f"daily session limit reached ({usage.sessions}/{settings.daily_session_limit})"
     if usage.analysed >= settings.daily_analysis_limit:
         return f"daily analysis limit reached ({usage.analysed}/{settings.daily_analysis_limit})"
-    if not can_discover(usage, settings) and pending_candidates == 0:
+    if not can_discover(usage, settings) and pending_candidates == 0 and not can_follow_suggestions(usage, settings):
         return "daily discovery limit / YouTube quota budget reached and no videos are waiting for analysis"
     return None

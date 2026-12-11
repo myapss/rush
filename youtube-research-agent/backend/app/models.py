@@ -202,6 +202,9 @@ class AgentSettings(Base):
     # ads 1..N of every 10 play to the end (fixed rotation, not random)
     ad_skip_after_seconds: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     ads_watched_in_full_per_10: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # When the YouTube quota budget is used up, keep researching on the phone
+    # by following YouTube's suggestions under the videos (no quota needed)
+    suggestions_when_quota_out: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     # DeviceFarm phone for this campaign's runs; None = any free phone
     phone_id: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

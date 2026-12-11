@@ -164,6 +164,9 @@ def approve_and_post(
 
     if acct is None:
         raise HTTPException(409, "Connect your YouTube channel first (Settings > YouTube channel)")
+    if d.video.youtube_video_id.startswith("app-"):
+        raise HTTPException(409, "This video was found through YouTube's suggestions and has not been identified "
+                                 "with the YouTube API yet, so a comment cannot be posted on it")
     campaign = db.get(Campaign, d.campaign_id)
     assert campaign is not None
     now = utcnow()

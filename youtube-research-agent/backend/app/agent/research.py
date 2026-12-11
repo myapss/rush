@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from urllib.parse import quote_plus
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -39,7 +41,17 @@ from app.services.claude import (
 )
 from app.services.device import DeviceController, DeviceError, Frame
 from app.config import get_settings
-from app.services.navigator import AdPolicy, normalize_title, search_in_app, watch_and_capture
+from app.services.navigator import (
+    AdPolicy,
+    SuggestionCard,
+    WatchResult,
+    handle_interruptions,
+    normalize_title,
+    read_suggestions,
+    search_in_app,
+    tap_suggestion,
+    watch_and_capture,
+)
 from app.services.youtube import (
     VideoInfo,
     YouTubeClient,
@@ -52,6 +64,27 @@ from app.services.youtube import (
 log = logging.getLogger(__name__)
 
 TRIAGE_BATCH = 30
+# Videos found through suggestions on the phone have no YouTube id until
+# the API identifies them; until then they carry this prefix.
+SUGGESTED_PREFIX = "app-"
+
+
+def suggested_id(title: str, channel: str | None) -> str:
+    key = f"{normalize_title(title)}|{normalize_title(channel or '')}"
+    return SUGGESTED_PREFIX + hashlib.sha1(key.encode()).hexdigest()[:20]
+
+
+def is_suggested_id(video_id: str) -> bool:
+    return video_id.startswith(SUGGESTED_PREFIX)
+
+
+def _card_note(card: SuggestionCard) -> str:
+    bits = ["Seen as a YouTube suggestion on the research phone (no API data yet)."]
+    if card.views is not None:
+        bits.append(f"About {card.views:,} views.")
+    if card.age:
+        bits.append(f"Uploaded {card.age}.")
+    return " ".join(bits)
 RETRY_AFTER_FAILURE = timedelta(minutes=5)
 
 
@@ -133,6 +166,15 @@ class ResearchAgent:
         self.transcript_provider = transcript_provider
         self.now = now
         self.sleep = sleep
+        # Per session: whether the YouTube quota budget ran out (suggestions
+        # mode then takes over) and how much watching time is left.
+        self._quota_out = False
+        self._watch_time_left = self._session_watch_time()
+
+    @staticmethod
+    def _session_watch_time() -> int:
+        # Keep a session's total watching inside the stale-session timeout.
+        return max(600, (get_settings().session_stale_after_minutes - 20) * 60)
 
     # ------------------------------------------------------------------
     # Step A: understand the sample
@@ -222,11 +264,15 @@ class ResearchAgent:
         brain_in, brain_out = self.brain.usage.input_tokens, self.brain.usage.output_tokens
         yt_units_start = self.youtube.units_used
         status, error = SessionStatus.COMPLETED, None
+        self._quota_out = False
+        self._watch_time_left = self._session_watch_time()
         try:
             self._ensure_sample(campaign_id)
             self._discover(campaign_id, session_id, stats)
             self._triage(campaign_id, session_id, stats)
             self._analyse(campaign_id, session_id, stats)
+            if self._quota_out:
+                self._follow_suggestions(campaign_id, session_id, stats)
         except SessionAborted as exc:
             status, error = SessionStatus.ABORTED, str(exc)
         except (ClaudeUnavailable, YouTubeError, DeviceError) as exc:
@@ -327,6 +373,7 @@ class ResearchAgent:
                     reasons.append(f"daily discovery limit reached ({usage.discovered}/{settings.daily_discovery_limit} "
                                    "videos today)")
                 if usage.youtube_units + 100 > settings.daily_youtube_quota_units:
+                    self._quota_out = True
                     reasons.append(f"YouTube quota budget reached ({usage.youtube_units}/"
                                    f"{settings.daily_youtube_quota_units} units today; a search needs 100)")
                 activity.record(db, "discovery_skipped", "Discovery skipped: " + "; ".join(reasons),
@@ -357,7 +404,10 @@ class ResearchAgent:
 
             for idx in chosen:
                 self._check_running(db, campaign)
-                if remaining <= 0 or (self.youtube.units_used - units_at_start) + 101 > units_left:
+                if remaining <= 0:
+                    break
+                if (self.youtube.units_used - units_at_start) + 101 > units_left:
+                    self._quota_out = True
                     break
                 query = queries[idx]
                 # Alternate ordering so the agent sees both established and fresh videos.
@@ -366,6 +416,7 @@ class ResearchAgent:
                 try:
                     ids = self.youtube.search(query, settings.results_per_query, order=order, published_after=published_after)
                 except YouTubeQuotaExceeded:
+                    self._quota_out = True
                     campaign.agent_state_detail = "YouTube API quota exhausted; analysing already-discovered videos"
                     activity.record(db, "youtube_quota", "YouTube API quota exhausted", campaign_id=campaign_id,
                                     session_id=session_id, level="warning")
@@ -403,6 +454,8 @@ class ResearchAgent:
                     remaining -= app_added
                     lookups_left -= lookups_used
                     stats.discovered += app_added
+            # Quota left over: identify videos found earlier through suggestions.
+            self._identify_suggested(db, campaign_id, session_id, lookups_left, can_spend)
 
     def _new_video(self, info, campaign_id: int, session_id: int, query: str, *, app_rank: int | None = None,
                    via: str = "api") -> DiscoveredVideo:
@@ -620,8 +673,6 @@ class ResearchAgent:
             # None = not checked yet. The phone is only checked (and, with
             # DeviceFarm power, started) when a video actually qualifies.
             device_ok: bool | None = None if (settings.watch_enabled and self.device is not None) else False
-            # Keep a session's total watching inside the stale-session timeout.
-            watch_time_left = max(600, (get_settings().session_stale_after_minutes - 20) * 60)
             max_watch = settings.max_video_minutes_to_watch * 60
 
             ads = AdPolicy(skip_after_seconds=settings.ad_skip_after_seconds,
@@ -635,7 +686,7 @@ class ResearchAgent:
                     device_ok is not False
                     and watch_budget > 0
                     and (video.duration_seconds or 0) <= max_watch
-                    and (window := self._watch_window(settings, video.duration_seconds)) <= watch_time_left
+                    and (window := self._watch_window(settings, video.duration_seconds)) <= self._watch_time_left
                     and (device_ok := self._device_ready(db) if device_ok is None else device_ok)
                 ):
                     # Watching takes up to an hour: end the database transaction
@@ -660,7 +711,7 @@ class ResearchAgent:
                         watched_seconds = watch.watched_seconds
                         device_transcript = watch.transcript
                         watch_budget -= 1
-                        watch_time_left -= window
+                        self._watch_time_left -= window
                         activity.record(
                             db, "watched", f"Watched '{video.title}' on device for ~{watched_seconds}s: "
                             f"{watch.summary()}" + _transcript_reason(watch), campaign_id=campaign_id, session_id=session_id,
@@ -671,80 +722,324 @@ class ResearchAgent:
                         self._mark_device(db, DeviceStatus.ERROR, str(exc))
                         activity.record(db, "device_error", f"Playback failed, continuing without device: {exc}",
                                         campaign_id=campaign_id, session_id=session_id, level="warning")
-                transcript = fetch_transcript(video.youtube_video_id, self.transcript_provider) or device_transcript
+                transcript = (None if is_suggested_id(video.youtube_video_id)
+                              else fetch_transcript(video.youtube_video_id, self.transcript_provider)) or device_transcript
                 recent = self._recent_research(db, campaign_id)
                 review = _review_from_row(video, transcript)
-                if settings.comment_drafts_enabled and video.comment_count != 0:
+                if settings.comment_drafts_enabled and video.comment_count != 0 and not is_suggested_id(video.youtube_video_id):
                     try:
                         review.top_comments = self.youtube.top_comments(video.youtube_video_id, 20)
                     except YouTubeError as exc:
                         activity.record(db, "comments_unavailable", f"Could not read comments on '{video.title}': {exc}",
                                         campaign_id=campaign_id, session_id=session_id, level="warning")
-                try:
-                    d = self.brain.evaluate(ctx, review, frames, recent, settings.comment_drafts_enabled)
-                except ClaudeRefusal as exc:
-                    video.status = VideoStatus.ERROR
-                    video.error = str(exc)
-                    activity.record(db, "analysis_refused", f"'{video.title}': {exc}", campaign_id=campaign_id,
-                                    session_id=session_id, level="warning")
-                    db.commit()
-                    continue
+                self._evaluate_and_record(db, ctx, video, review, frames, watched_seconds, recent,
+                                          settings.comment_drafts_enabled, campaign_id, session_id, stats)
 
-                decision = Decision(d.decision)
-                analysis = VideoAnalysis(
-                    video_id=video.id,
+    def _evaluate_and_record(self, db: Session, ctx: NicheContext, video: DiscoveredVideo, review: VideoForReview,
+                             frames: list[Frame], watched_seconds: int, recent: list[str], allow_drafts: bool,
+                             campaign_id: int, session_id: int, stats: SessionStats) -> None:
+        """Ask Claude for the decision on one video and store it (analysis,
+        status, comment draft, activity), then commit."""
+        try:
+            d = self.brain.evaluate(ctx, review, frames, recent, allow_drafts)
+        except ClaudeRefusal as exc:
+            video.status = VideoStatus.ERROR
+            video.error = str(exc)
+            activity.record(db, "analysis_refused", f"'{video.title}': {exc}", campaign_id=campaign_id,
+                            session_id=session_id, level="warning")
+            db.commit()
+            return
+
+        decision = Decision(d.decision)
+        analysis = VideoAnalysis(
+            video_id=video.id,
+            campaign_id=campaign_id,
+            session_id=session_id,
+            stage="full",
+            decision=decision,
+            relevance_score=_clamp(d.relevance_score, 0, 10),
+            quality_score=_clamp(d.quality_score, 0, 10),
+            similarity_score=_clamp(d.similarity_score, 0, 10),
+            audience_interest_score=_clamp(d.audience_interest_score, 0, 10),
+            novelty_score=_clamp(d.novelty_score, 0, 10),
+            offers_something_new=d.offers_something_new,
+            deserves_further_analysis=d.deserves_further_analysis,
+            explanation=d.explanation,
+            summary=d.summary,
+            key_topics=d.key_topics,
+            discussion_points=d.discussion_points,
+            insights=d.insights,
+            watched_on_device=bool(frames),
+            watch_seconds=watched_seconds,
+            frames_analysed=len(frames),
+            watch_notes=d.watch_notes,
+            model=self.brain.model,
+            created_at=self.now(),
+        )
+        db.add(analysis)
+        db.flush()
+        video.decision = decision
+        video.status = VideoStatus.SKIPPED if decision == Decision.SKIP else VideoStatus.ANALYSED
+        video.processed_at = self.now()
+        stats.analysed += 1
+        stats.watched += 1 if frames else 0
+        if decision == Decision.SAVE:
+            stats.saved += 1
+        if decision == Decision.SKIP:
+            stats.skipped += 1
+        if decision == Decision.COMMENT_DRAFT and d.comment_draft and allow_drafts:
+            db.add(
+                CommentDraft(
                     campaign_id=campaign_id,
-                    session_id=session_id,
-                    stage="full",
-                    decision=decision,
-                    relevance_score=_clamp(d.relevance_score, 0, 10),
-                    quality_score=_clamp(d.quality_score, 0, 10),
-                    similarity_score=_clamp(d.similarity_score, 0, 10),
-                    audience_interest_score=_clamp(d.audience_interest_score, 0, 10),
-                    novelty_score=_clamp(d.novelty_score, 0, 10),
-                    offers_something_new=d.offers_something_new,
-                    deserves_further_analysis=d.deserves_further_analysis,
-                    explanation=d.explanation,
-                    summary=d.summary,
-                    key_topics=d.key_topics,
-                    discussion_points=d.discussion_points,
-                    insights=d.insights,
-                    watched_on_device=bool(frames),
-                    watch_seconds=watched_seconds,
-                    frames_analysed=len(frames),
-                    watch_notes=d.watch_notes,
-                    model=self.brain.model,
+                    video_id=video.id,
+                    analysis_id=analysis.id,
+                    text=d.comment_draft.strip(),
+                    rationale=d.comment_rationale,
                     created_at=self.now(),
                 )
-                db.add(analysis)
-                db.flush()
-                video.decision = decision
-                video.status = VideoStatus.SKIPPED if decision == Decision.SKIP else VideoStatus.ANALYSED
-                video.processed_at = self.now()
-                stats.analysed += 1
-                stats.watched += 1 if frames else 0
-                if decision == Decision.SAVE:
-                    stats.saved += 1
-                if decision == Decision.SKIP:
-                    stats.skipped += 1
-                if decision == Decision.COMMENT_DRAFT and d.comment_draft and settings.comment_drafts_enabled:
-                    db.add(
-                        CommentDraft(
-                            campaign_id=campaign_id,
-                            video_id=video.id,
-                            analysis_id=analysis.id,
-                            text=d.comment_draft.strip(),
-                            rationale=d.comment_rationale,
-                            created_at=self.now(),
-                        )
-                    )
-                    stats.drafts += 1
-                activity.record(
-                    db, "decision", f"{decision.value}: '{video.title}' — {d.explanation[:300]}",
-                    campaign_id=campaign_id, session_id=session_id,
-                    data={"video_id": video.youtube_video_id, "decision": decision.value},
-                )
+            )
+            stats.drafts += 1
+        activity.record(
+            db, "decision", f"{decision.value}: '{video.title}' — {d.explanation[:300]}",
+            campaign_id=campaign_id, session_id=session_id,
+            data={"video_id": video.youtube_video_id, "decision": decision.value},
+        )
+        db.commit()
+
+    # Suggestions mode -----------------------------------------------------
+    def _follow_suggestions(self, campaign_id: int, session_id: int, stats: SessionStats) -> None:
+        """The YouTube quota budget is used up: keep researching on the phone
+        by following the videos YouTube suggests under a video (no quota).
+        Start from the campaign's best recent video, read the suggestions
+        under it, let Claude pick the most relevant one, tap it, watch it,
+        decide, and continue from there. Videos found this way are stored
+        under a temporary id until the API identifies them."""
+        with self.sm() as db:
+            campaign = db.get(Campaign, campaign_id)
+            assert campaign is not None
+            settings = campaign.settings
+            if not (settings.suggestions_when_quota_out and settings.watch_enabled and self.device is not None):
+                return
+            usage = daily_usage(db, campaign_id, settings, self.now())
+            hops = min(
+                settings.analyses_per_session - stats.analysed,
+                settings.daily_analysis_limit - usage.analysed,
+                settings.daily_watch_limit - usage.watched,
+                settings.daily_discovery_limit - usage.discovered,
+            )
+            if hops <= 0:
+                activity.record(db, "suggestions", "Suggestions mode: nothing left to do this session "
+                                "(analysis, watch or discovery limit reached)", campaign_id=campaign_id,
+                                session_id=session_id)
                 db.commit()
+                return
+            seed = self._suggestion_seed(db, campaign_id)
+            if seed is None:
+                activity.record(db, "suggestions", "Suggestions mode: no analysed video to start from yet",
+                                campaign_id=campaign_id, session_id=session_id, level="warning")
+                db.commit()
+                return
+            if not self._device_ready(db):
+                db.commit()
+                return
+            seed_id, current = seed
+            ctx = self._context(db, campaign)
+            known = {normalize_title(t) for t in db.scalars(
+                select(DiscoveredVideo.title).where(DiscoveredVideo.campaign_id == campaign_id))}
+            known |= {normalize_title(t or "") for t in db.scalars(
+                select(SampleVideo.title).where(SampleVideo.campaign_id == campaign_id))}
+            threshold = settings.min_relevance_to_analyse
+            max_watch = settings.max_video_minutes_to_watch * 60
+            activity.record(db, "suggestions", f"YouTube quota budget used up: following YouTube's suggestions "
+                            f"on the phone, starting under '{current}'", campaign_id=campaign_id,
+                            session_id=session_id)
+            db.commit()
+
+            device = self.device
+            nav = WatchResult()
+            ads = AdPolicy(skip_after_seconds=settings.ad_skip_after_seconds,
+                           watch_in_full_per_10=settings.ads_watched_in_full_per_10)
+            missed_taps = 0
+            try:
+                try:
+                    device.open_video(watch_url(seed_id))
+                except DeviceError:
+                    device.open_app(getattr(device, "youtube_package", None) or "com.google.android.youtube")
+                    self.sleep(3)
+                    device.open_video(watch_url(seed_id))
+                self.sleep(6)
+                if settings.device_navigation_enabled:
+                    handle_interruptions(device, nav, self.sleep, ads=ads)
+                device.pause_playback()
+                while hops > 0:
+                    self._check_running(db, campaign)
+                    cards = [c for c in read_suggestions(device, nav, self.sleep)
+                             if normalize_title(c.title) not in known and (c.duration_seconds or 0) <= max_watch]
+                    if not cards:
+                        activity.record(db, "suggestions", f"No new suggestions under '{current}' to follow"
+                                        + (f" ({'; '.join(nav.notes[-2:])})" if nav.notes else ""),
+                                        campaign_id=campaign_id, session_id=session_id)
+                        break
+                    by_id = {suggested_id(c.title, c.channel): c for c in cards}
+                    reviews = [VideoForReview(
+                        video_id=vid, title=c.title, channel_title=c.channel, description=_card_note(c), tags=[],
+                        published_at=None, duration_seconds=c.duration_seconds, view_count=c.views,
+                        like_count=None, comment_count=None, app_search_rank=c.rank,
+                    ) for vid, c in by_id.items()]
+                    triage = self.brain.triage(ctx, reviews)
+                    ranked = sorted(
+                        ((_clamp(i.relevance_score, 0, 100) or 0, i) for i in triage.items
+                         if i.video_id in by_id and i.worth_deeper_look),
+                        key=lambda t: -t[0])
+                    best = next(((score, i) for score, i in ranked if score >= threshold), None)
+                    if best is None:
+                        top = ranked[0][0] if ranked else 0
+                        activity.record(db, "suggestions", f"None of the {len(cards)} suggestions under '{current}' "
+                                        f"is relevant enough (best {top}/100, minimum {threshold}); stopping",
+                                        campaign_id=campaign_id, session_id=session_id)
+                        break
+                    score, item = best
+                    card = by_id[item.video_id]
+                    window = self._watch_window(settings, card.duration_seconds)
+                    if window > self._watch_time_left:
+                        activity.record(db, "suggestions", "Session watching time used up; stopping suggestions",
+                                        campaign_id=campaign_id, session_id=session_id)
+                        break
+                    known.add(normalize_title(card.title))
+                    if not tap_suggestion(device, card.title, nav, self.sleep):
+                        missed_taps += 1
+                        if missed_taps >= 3:
+                            activity.record(db, "suggestions", f"Could not open suggestions ({nav.notes[-1:]}); "
+                                            "stopping", campaign_id=campaign_id, session_id=session_id,
+                                            level="warning")
+                            break
+                        continue
+                    video = DiscoveredVideo(
+                        campaign_id=campaign_id,
+                        session_id=session_id,
+                        youtube_video_id=item.video_id,
+                        url="https://www.youtube.com/results?search_query=" + quote_plus(card.title)[:440],
+                        title=card.title[:500],
+                        channel_title=card.channel,
+                        description=_card_note(card),
+                        tags=[],
+                        duration_seconds=card.duration_seconds,
+                        view_count=card.views,
+                        search_query=f"suggested under '{current}'"[:500],
+                        discovered_via="suggested",
+                        discovered_at=self.now(),
+                        relevance_score=score,
+                        triage_reason=item.reason,
+                        status=VideoStatus.SELECTED,
+                    )
+                    db.add(video)
+                    stats.discovered += 1
+                    # Watching takes a while: no transaction stays open meanwhile.
+                    db.commit()
+                    watch = watch_and_capture(
+                        device, "", window, settings.frames_per_video, card.duration_seconds,
+                        navigate=settings.device_navigation_enabled,
+                        read_transcript=settings.device_read_transcript,
+                        sleep=self.sleep, ads=ads, already_open=True, keep_page=True,
+                    )
+                    hops -= 1
+                    self._watch_time_left -= window
+                    activity.record(
+                        db, "watched", f"Watched suggested video '{card.title}' on device for "
+                        f"~{watch.watched_seconds}s: {watch.summary()}" + _transcript_reason(watch),
+                        campaign_id=campaign_id, session_id=session_id,
+                        data={"notes": watch.notes[:10], "suggested_under": current, "relevance": score},
+                    )
+                    review = _review_from_row(video, watch.transcript)
+                    # No comment drafts: a comment can only be posted once the
+                    # video's real id is known.
+                    self._evaluate_and_record(db, ctx, video, review, watch.frames, watch.watched_seconds,
+                                              self._recent_research(db, campaign_id), False,
+                                              campaign_id, session_id, stats)
+                    current = card.title
+            except DeviceError as exc:
+                self._mark_device(db, DeviceStatus.ERROR, str(exc))
+                activity.record(db, "device_error", f"Suggestions mode stopped: {exc}", campaign_id=campaign_id,
+                                session_id=session_id, level="warning")
+                db.commit()
+            finally:
+                db.commit()  # the note on why it stopped
+                try:
+                    device.stop_playback()
+                except DeviceError:
+                    pass
+
+    def _suggestion_seed(self, db: Session, campaign_id: int) -> tuple[str, str] | None:
+        """(video id, title) to start from: the latest saved video, else the
+        latest analysed one, else the sample (only real YouTube ids)."""
+        for decisions in ([Decision.SAVE], [Decision.SAVE, Decision.ANALYSE, Decision.COMMENT_DRAFT]):
+            row = db.execute(
+                select(DiscoveredVideo.youtube_video_id, DiscoveredVideo.title)
+                .where(DiscoveredVideo.campaign_id == campaign_id, DiscoveredVideo.decision.in_(decisions),
+                       ~DiscoveredVideo.youtube_video_id.startswith(SUGGESTED_PREFIX))
+                .order_by(DiscoveredVideo.processed_at.desc().nulls_last())
+                .limit(1)
+            ).first()
+            if row:
+                return row[0], row[1]
+        sample = db.execute(
+            select(SampleVideo.youtube_video_id, SampleVideo.title)
+            .where(SampleVideo.campaign_id == campaign_id).order_by(SampleVideo.id.desc()).limit(1)
+        ).first()
+        return (sample[0], sample[1] or sample[0]) if sample else None
+
+    def _identify_suggested(self, db: Session, campaign_id: int, session_id: int, lookups_left: int,
+                            can_spend) -> int:
+        """Find the real YouTube id (and exact stats) of videos found through
+        suggestions, within the daily app-lookup cap and the quota budget."""
+        rows = db.scalars(
+            select(DiscoveredVideo).where(
+                DiscoveredVideo.campaign_id == campaign_id, DiscoveredVideo.discovered_via == "suggested",
+                DiscoveredVideo.youtube_video_id.startswith(SUGGESTED_PREFIX), DiscoveredVideo.error.is_(None),
+            ).order_by(DiscoveredVideo.discovered_at).limit(max(0, lookups_left))
+        ).all()
+        used = 0
+        for row in rows:
+            if not can_spend(101):
+                break
+            used += 1
+            try:
+                info = self._lookup_app_video(row.title, row.channel_title)
+            except YouTubeQuotaExceeded:
+                break
+            except YouTubeError as exc:
+                log.warning("identifying suggested video %r failed: %s", row.title, exc)
+                continue
+            if info is None:
+                outcome = "not identified"
+                row.error = "Could not identify this suggested video with the YouTube API"
+            elif db.scalars(select(DiscoveredVideo.id).where(
+                    DiscoveredVideo.campaign_id == campaign_id,
+                    DiscoveredVideo.youtube_video_id == info.video_id)).first() is not None:
+                outcome = "already in this campaign"
+                row.error = f"Same video as {info.video_id}, already in this campaign"
+            else:
+                outcome = "identified"
+                row.youtube_video_id = info.video_id
+                row.url = info.url
+                row.channel_id = info.channel_id
+                row.channel_title = info.channel_title or row.channel_title
+                row.description = info.description
+                row.tags = info.tags
+                row.thumbnail_url = info.thumbnail_url
+                row.published_at = info.published_at
+                row.duration_seconds = info.duration_seconds or row.duration_seconds
+                row.view_count = info.view_count
+                row.like_count = info.like_count
+                row.comment_count = info.comment_count
+            activity.record(
+                db, "app_lookup", f"Looked up suggested video '{row.title}': {outcome}",
+                campaign_id=campaign_id, session_id=session_id,
+                data={"title": row.title, "channel": row.channel_title, "outcome": outcome,
+                      "video_id": info.video_id if info else None},
+            )
+            db.commit()
+        return used
 
     def _recent_research(self, db: Session, campaign_id: int) -> list[str]:
         rows = db.execute(

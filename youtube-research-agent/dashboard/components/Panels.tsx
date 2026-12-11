@@ -658,6 +658,16 @@ export function SettingsFields({
       <label className="check">
         <input
           type="checkbox"
+          checked={form.suggestions_when_quota_out}
+          disabled={!form.watch_enabled}
+          onChange={(e) => setForm({ ...form, suggestions_when_quota_out: e.target.checked })}
+        />
+        When the YouTube quota budget is used up, keep researching from YouTube&apos;s suggestions on the phone
+        (no quota; uses phone minutes)
+      </label>
+      <label className="check">
+        <input
+          type="checkbox"
           checked={form.device_navigation_enabled}
           onChange={(e) => setForm({ ...form, device_navigation_enabled: e.target.checked })}
         />

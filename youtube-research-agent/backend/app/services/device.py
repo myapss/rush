@@ -105,6 +105,8 @@ class DeviceController(Protocol):
 
     def stop_playback(self) -> None: ...
 
+    def pause_playback(self) -> None: ...
+
 
 def _default_runner(args: list[str], timeout: int) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(args, capture_output=True, timeout=timeout, check=False)
@@ -216,6 +218,13 @@ class GuardedController:
         self._shell("input", "keyevent", "KEYCODE_ENTER")
         log.info("Searched in app: %r", text)
         return text
+
+    def pause_playback(self) -> None:
+        """Pause the video and stay on its page (the suggestions stay on screen)."""
+        try:
+            self._shell("input", "keyevent", "KEYCODE_MEDIA_PAUSE")
+        except DeviceError as exc:
+            log.warning("pause failed: %s", exc)
 
     def stop_playback(self) -> None:
         for args in (

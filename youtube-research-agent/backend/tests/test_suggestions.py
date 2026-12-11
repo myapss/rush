@@ -1,0 +1,178 @@
+"""Suggestions mode: with the YouTube quota budget used up, the phone keeps
+researching by following the videos YouTube suggests under a video."""
+
+from types import SimpleNamespace
+
+from sqlalchemy import select
+
+from app.agent.research import is_suggested_id
+from app.agent.schedule import can_follow_suggestions
+from app.db import session_factory
+from app.models import ActivityLog, DiscoveredVideo
+from app.services.navigator import WatchResult, parse_card, read_suggestions
+from app.services.ui import parse_ui_dump
+from tests.fakes import FakeDevice, node, screen
+from tests.test_workflow import create
+
+
+def card_desc(title: str, channel: str = "Baker", views: str = "12K views") -> str:
+    return f"{title} - 10 minutes, 2 seconds - Go to channel {channel} - {views} - 2 weeks ago - play video"
+
+
+class SuggestDevice(FakeDevice):
+    """A watch page per video: the player on top and that video's suggestions
+    under it. Tapping a suggestion opens its page."""
+
+    def __init__(self, graph: dict[str, list[str]]) -> None:
+        super().__init__()
+        self.graph = graph
+        self.on = "seed"
+
+    def _page(self) -> str:
+        return screen(
+            node(desc="Video player", clickable=True, bounds=(0, 0, 1080, 600)),
+            *[node(desc=card_desc(t), clickable=True, bounds=(0, 700 + i * 300, 1080, 980 + i * 300))
+              for i, t in enumerate(self.graph.get(self.on, []))],
+        )
+
+    def open_video(self, url: str) -> None:
+        self.log.append(f"open {url}")
+        self.on = "seed"
+
+    def ui_elements(self):
+        if self.screens:
+            self._current = self.screens.pop(0)
+        else:
+            self._current = self._page()
+        return parse_ui_dump(self._current)
+
+    def tap(self, x: int, y: int):
+        target = super().tap(x, y)
+        card = parse_card(target.desc)
+        if card is not None:
+            self.on = card.title
+        return target
+
+
+GRAPH = {
+    "seed": ["Sourdough starter day 1", "Celebrity gossip roundup", "How to start sourdough baking at home"],
+    "Sourdough starter day 1": ["Shaping a batard", "Sourdough starter day 1"],
+    "Shaping a batard": ["Celebrity gossip again"],
+}
+
+
+def quota_used_campaign(client, **settings):
+    cid = create(client)
+    client.put(f"/api/campaigns/{cid}/settings", json={
+        "daily_youtube_quota_units": 50,  # below one search: discovery is skipped
+        "analyses_per_session": 5,
+        **settings,
+    })
+    client.post(f"/api/campaigns/{cid}/start")
+    return cid
+
+
+def suggested_rows(cid):
+    with session_factory()() as db:
+        return db.scalars(select(DiscoveredVideo).where(
+            DiscoveredVideo.campaign_id == cid, DiscoveredVideo.discovered_via == "suggested")
+            .order_by(DiscoveredVideo.id)).all()
+
+
+def test_suggestions_mode_follows_relevant_suggestions_without_quota(client, agent, fakes, dispatcher):
+    dispatcher.run_sessions_inline = False
+    cid = quota_used_campaign(client, suggestions_when_quota_out=True)
+    device = SuggestDevice(GRAPH)
+    agent.device = device
+    units_before = fakes["youtube"].units_used
+
+    agent.run_session(cid)
+
+    rows = suggested_rows(cid)
+    # Started under the sample, went to "starter day 1", then "batard"; gossip and
+    # videos already known (the sample) were never opened.
+    assert [r.title for r in rows] == ["Sourdough starter day 1", "Shaping a batard"]
+    assert all(is_suggested_id(r.youtube_video_id) for r in rows)
+    assert rows[1].search_query == "suggested under 'Sourdough starter day 1'"
+    assert all(r.status.value in ("analysed", "skipped") for r in rows)
+    assert all(r.view_count == 12_000 and r.duration_seconds == 602 for r in rows)
+    # Claude saw the frames of both videos; no comment draft without a real id.
+    assert [frames for _, frames in fakes["brain"].evaluated] == [4, 4]
+    assert fakes["youtube"].units_used == units_before  # no quota used
+    taps = [entry for entry in device.log if entry.startswith("tap")]
+    assert len(taps) == 2 and "gossip" not in " ".join(taps).lower()
+    assert "pause" in device.log and device.log[-1] == "stop"
+    with session_factory()() as db:
+        notes = [a.message for a in db.scalars(select(ActivityLog).where(ActivityLog.event == "suggestions"))]
+    assert any("quota budget used up" in n for n in notes)
+    assert any("relevant enough" in n for n in notes), notes  # stopped at the gossip-only page
+
+
+def test_suggestions_mode_is_off_by_default(client, agent, dispatcher):
+    dispatcher.run_sessions_inline = False
+    cid = quota_used_campaign(client)
+    device = SuggestDevice(GRAPH)
+    agent.device = device
+    agent.run_session(cid)
+    assert suggested_rows(cid) == []
+    assert not any(entry.startswith("open") for entry in device.log)
+
+
+def test_suggestions_stop_at_the_session_analysis_cap(client, agent, dispatcher):
+    dispatcher.run_sessions_inline = False
+    cid = quota_used_campaign(client, suggestions_when_quota_out=True, analyses_per_session=1)
+    agent.device = SuggestDevice(GRAPH)
+    agent.run_session(cid)
+    assert [r.title for r in suggested_rows(cid)] == ["Sourdough starter day 1"]
+
+
+def test_suggested_videos_are_identified_once_quota_is_back(client, agent, fakes, clock, dispatcher):
+    dispatcher.run_sessions_inline = False
+    cid = quota_used_campaign(client, suggestions_when_quota_out=True)
+    agent.device = SuggestDevice(GRAPH)
+    agent.run_session(cid)
+
+    fakes["youtube"].add("REALSTARTER", "Sourdough starter day 1")
+    fakes["youtube"].videos["REALSTARTER"].channel_title = "Baker"
+    client.put(f"/api/campaigns/{cid}/settings", json={"daily_youtube_quota_units": 3000})
+    clock.advance(days=1)
+    agent.run_session(cid)
+
+    rows = {r.title: r for r in suggested_rows(cid)}
+    assert rows["Sourdough starter day 1"].youtube_video_id == "REALSTARTER"
+    assert rows["Sourdough starter day 1"].like_count == 50  # exact stats from the API now
+    assert rows["Shaping a batard"].error and is_suggested_id(rows["Shaping a batard"].youtube_video_id)
+
+
+def test_campaign_stays_active_when_quota_is_used_up_in_suggestions_mode():
+    usage = SimpleNamespace(discovered=10, watched=3, youtube_units=3000)
+    on = SimpleNamespace(suggestions_when_quota_out=True, watch_enabled=True, daily_discovery_limit=150,
+                         daily_watch_limit=15)
+    assert can_follow_suggestions(usage, on)
+    assert not can_follow_suggestions(usage, SimpleNamespace(**{**vars(on), "suggestions_when_quota_out": False}))
+    assert not can_follow_suggestions(SimpleNamespace(**{**vars(usage), "watched": 15}), on)
+
+
+def test_read_suggestions_ignores_the_player_and_scrolls_back():
+    device = SuggestDevice(GRAPH)
+    cards = read_suggestions(device, WatchResult(), sleep=lambda s: None)
+    assert [c.title for c in cards] == GRAPH["seed"]
+    swipes = device.log.count("swipe")
+    assert swipes % 2 == 0  # every scroll down is scrolled back up
+
+
+def test_parse_card_reads_length_views_and_age():
+    card = parse_card("Big bake - 1 hour, 2 minutes, 3 seconds - Go to channel Baker - 2.1M views - 3 years ago"
+                      " - play video")
+    assert (card.title, card.channel, card.duration_seconds, card.views, card.age) == (
+        "Big bake", "Baker", 3723, 2_100_000, "3 years ago")
+    assert parse_card("Live now - Go to channel Baker - 1.2K watching - play video") is None  # live: no length
+
+
+def test_suggested_ids_are_told_apart_from_youtube_ids():
+    from app.agent.research import suggested_id
+
+    vid = suggested_id("Sourdough starter day 1", "Baker")
+    assert is_suggested_id(vid) and len(vid) <= 32
+    assert vid == suggested_id("sourdough  STARTER day 1!", "baker")  # same video, same id
+    assert not is_suggested_id("UF8uR6Z6KLc")

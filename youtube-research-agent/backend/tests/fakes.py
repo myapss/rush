@@ -274,6 +274,9 @@ class FakeDevice:
         self.log.append("stop")
         self._current = PLAYER
 
+    def pause_playback(self) -> None:
+        self.log.append("pause")
+
 
 class Clock:
     def __init__(self, start: datetime) -> None:

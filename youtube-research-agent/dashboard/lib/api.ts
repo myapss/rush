@@ -56,6 +56,7 @@ export interface AgentSettings {
   daily_app_lookup_limit: number;
   ad_skip_after_seconds: number;
   ads_watched_in_full_per_10: number;
+  suggestions_when_quota_out: boolean;
   /** DeviceFarm phone for this campaign; null/"" = any free phone */
   phone_id: string | null;
 }
