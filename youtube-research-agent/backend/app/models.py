@@ -162,7 +162,7 @@ class AgentSettings(Base):
     campaign_id: Mapped[int] = mapped_column(
         ForeignKey("research_campaigns.id", ondelete="CASCADE"), unique=True
     )
-    timezone: Mapped[str] = mapped_column(String(64), default="UTC")
+    timezone: Mapped[str] = mapped_column(String(64), default="Africa/Lagos")
     # Operating window, local time in `timezone`. start == end means all day.
     operating_start_hour: Mapped[int] = mapped_column(Integer, default=8)
     operating_end_hour: Mapped[int] = mapped_column(Integer, default=22)
