@@ -45,11 +45,11 @@ from app.services.navigator import (
     AdPolicy,
     SuggestionCard,
     WatchResult,
-    handle_interruptions,
     normalize_title,
     read_suggestions,
     search_in_app,
     tap_suggestion,
+    wait_out_ads,
     watch_and_capture,
 )
 from app.services.youtube import (
@@ -869,10 +869,12 @@ class ResearchAgent:
                     device.open_video(watch_url(seed_id))
                 self.sleep(6)
                 if settings.device_navigation_enabled:
-                    handle_interruptions(device, nav, self.sleep, ads=ads)
+                    wait_out_ads(device, nav, self.sleep, ads=ads)
                 device.pause_playback()
                 while hops > 0:
                     self._check_running(db, campaign)
+                    if settings.device_navigation_enabled:
+                        wait_out_ads(device, nav, self.sleep, ads=ads)  # e.g. an ad after the last video
                     cards = [c for c in read_suggestions(device, nav, self.sleep)
                              if normalize_title(c.title) not in known and (c.duration_seconds or 0) <= max_watch]
                     if not cards:

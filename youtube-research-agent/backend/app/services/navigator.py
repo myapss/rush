@@ -212,6 +212,32 @@ def handle_interruptions(device: DeviceController, result: WatchResult, sleep, m
     return waited
 
 
+def wait_out_ads(device: DeviceController, result: WatchResult, sleep, ads: AdPolicy | None = None,
+                 max_wait_s: int = 150) -> bool:
+    """Wait until no ad is playing in the player, skipping skippable ones per
+    the AdPolicy and letting the others play out. An ad (and its details panel)
+    covers the suggestions under the player, and pausing during an ad pauses
+    the ad itself, so this comes before pausing or reading the page.
+    False if an ad is still showing after `max_wait_s`."""
+    ads = ads if ads is not None else AdPolicy()
+    waited = 0
+    while True:
+        try:
+            elements = device.ui_elements()
+        except DeviceError as exc:
+            result.notes.append(f"cannot read screen: {exc}")
+            return False
+        if _find_skip(elements) is None and not _ad_playing(elements):
+            ads.ad_gone()
+            return True
+        if waited >= max_wait_s:
+            result.notes.append(f"an ad was still showing after {max_wait_s} s")
+            return False
+        waited += handle_interruptions(device, result, sleep, max_polls=2, quiet=True, ads=ads)
+        sleep(5)
+        waited += 5
+
+
 TIMED_LINE = re.compile(
     r"^(?:(\d+) hours?,? )?(?:(\d+) minutes?,? )?(\d+) seconds?\s+(.+)$", re.IGNORECASE | re.DOTALL
 )

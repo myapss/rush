@@ -195,3 +195,48 @@ def test_parse_card_real_phone_descs():
     assert card.views == 1_400
     assert card.duration_seconds == 2 * 3600 + 16 * 60 + 56
     assert card.age == "5 hours ago"
+
+
+def ad_screen(seconds_left: int) -> str:
+    """The watch page during an unskippable ad: its details panel covers the suggestions."""
+    return screen(
+        node(desc="Video player", clickable=True, bounds=(0, 0, 1080, 600)),
+        node(desc="Sponsored My Ad Centre", bounds=(30, 480, 260, 590)),
+        node(desc=f"0 minutes {18 - seconds_left} seconds of 0 minutes 18 seconds", bounds=(0, 560, 1080, 650)),
+        node(desc="Install", clickable=True, bounds=(550, 700, 1030, 1600)),
+        node(desc="Close ad panel", clickable=True, bounds=(970, 650, 1040, 700)),
+    )
+
+
+class AdThenSuggestDevice(SuggestDevice):
+    """The starting video opens with an ad that only moves on while playing:
+    pausing during it freezes the ad (and its panel) on screen."""
+
+    def __init__(self, graph, ad_reads: int) -> None:
+        super().__init__(graph)
+        self.ad_reads = ad_reads
+        self.paused = False
+
+    def ui_elements(self):
+        if self.ad_reads > 0:
+            if not self.paused:
+                self.ad_reads -= 1
+            return parse_ui_dump(ad_screen(5 * self.ad_reads))
+        return super().ui_elements()
+
+    def pause_playback(self) -> None:
+        super().pause_playback()
+        self.paused = self.ad_reads > 0
+
+
+def test_suggestions_wait_for_the_ad_before_pausing_and_reading(client, agent, fakes, dispatcher):
+    """Seen on a real phone: an ad on the starting video was paused, its panel hid
+    the suggestions, and the run found nothing to follow."""
+    dispatcher.run_sessions_inline = False
+    # An ad the settings say to watch in full: the old code paused it straight away.
+    cid = quota_used_campaign(client, suggestions_when_quota_out=True, ads_watched_in_full_per_10=10)
+    device = AdThenSuggestDevice(GRAPH, ad_reads=3)
+    agent.device = device
+    agent.run_session(cid)
+    assert [r.title for r in suggested_rows(cid)] == ["Sourdough starter day 1", "Shaping a batard"]
+    assert device.ad_reads == 0 and "pause" in device.log
