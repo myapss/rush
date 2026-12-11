@@ -301,3 +301,45 @@ def test_a_tap_that_opens_no_video_page_is_reported():
     result = WatchResult()
     assert not tap_suggestion(dev, "Shaping a batard", result, sleep=lambda s: None)
     assert "no video page opened" in result.notes[-1]
+
+
+def test_full_watch_of_a_suggestion_stops_before_the_end(client, agent, fakes, dispatcher):
+    """Seen on a real phone: watching to the very end let YouTube autoplay the
+    next video, so the suggestions the agent then picked from were gone."""
+    dispatcher.run_sessions_inline = False
+    cid = quota_used_campaign(client, suggestions_when_quota_out=True, watch_full_video=True,
+                              max_video_minutes_to_watch=60)
+    agent.device = SuggestDevice(GRAPH)
+    agent.run_session(cid)
+    with session_factory()() as db:
+        watched = [a.message for a in db.scalars(select(ActivityLog).where(ActivityLog.event == "watched"))]
+    assert watched and all("~582s" in w for w in watched), watched  # 602 s long, 20 s kept back
+
+
+class ScrollingList(FakeDevice):
+    """A long suggestions list: each swipe down shows the next card."""
+
+    def __init__(self, titles: list[str]) -> None:
+        super().__init__()
+        self.titles, self.at = titles, 0
+
+    def ui_elements(self):
+        self._current = screen(
+            node(desc="Video player", clickable=True, bounds=(0, 0, 1080, 600)),
+            node(desc=card_desc(self.titles[self.at]), clickable=True, bounds=(0, 900, 1080, 1180)),
+        )
+        return parse_ui_dump(self._current)
+
+    def swipe(self, x1, y1, x2, y2, duration_ms=400) -> None:
+        super().swipe(x1, y1, x2, y2, duration_ms)
+        self.at = min(self.at + (1 if y1 > y2 else -1), len(self.titles) - 1) if y1 > y2 else max(self.at - 1, 0)
+
+
+def test_a_card_read_deep_in_the_list_can_still_be_tapped():
+    """read_suggestions scrolls 4 times; the tap must be able to reach as far."""
+    from app.agent.research import SUGGESTION_PAGES
+    from app.services.navigator import tap_suggestion
+
+    titles = [f"Bake number {i}" for i in range(SUGGESTION_PAGES + 1)]
+    dev = ScrollingList(titles)
+    assert tap_suggestion(dev, titles[-1], WatchResult(), sleep=lambda s: None, pages=SUGGESTION_PAGES + 2)

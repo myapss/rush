@@ -67,6 +67,8 @@ log = logging.getLogger(__name__)
 TRIAGE_BATCH = 30
 # Videos found through suggestions on the phone have no YouTube id until
 # the API identifies them; until then they carry this prefix.
+SUGGESTION_END_MARGIN_S = 20
+SUGGESTION_PAGES = 4  # scrolls of the list read under a video
 SUGGESTED_PREFIX = "app-"
 
 
@@ -893,7 +895,7 @@ class ResearchAgent:
                     self._check_running(db, campaign)
                     if settings.device_navigation_enabled:
                         wait_out_ads(device, nav, self.sleep, ads=ads)  # e.g. an ad after the last video
-                    cards = [c for c in read_suggestions(device, nav, self.sleep, pages=4)
+                    cards = [c for c in read_suggestions(device, nav, self.sleep, pages=SUGGESTION_PAGES)
                              if normalize_title(c.title) not in known and (c.duration_seconds or 0) <= max_watch]
                     if not cards:
                         note = f"No new suggestions under '{current}' to follow" + (
@@ -923,12 +925,16 @@ class ResearchAgent:
                     score, item = best
                     card = by_id[item.video_id]
                     window = self._watch_window(settings, card.duration_seconds)
+                    if card.duration_seconds:
+                        # Stop before the end: at the end YouTube autoplays the next
+                        # video and the suggestions under this one are gone.
+                        window = max(30, min(window, card.duration_seconds - SUGGESTION_END_MARGIN_S))
                     if window > self._watch_time_left:
                         activity.record(db, "suggestions", "Session watching time used up; stopping suggestions",
                                         campaign_id=campaign_id, session_id=session_id)
                         break
                     known.add(normalize_title(card.title))
-                    if not tap_suggestion(device, card.title, nav, self.sleep):
+                    if not tap_suggestion(device, card.title, nav, self.sleep, pages=SUGGESTION_PAGES + 2):
                         missed_taps += 1
                         if not on_watch_page(device):
                             activity.record(db, "suggestions", f"The phone left the video page ({nav.notes[-1:]}); "

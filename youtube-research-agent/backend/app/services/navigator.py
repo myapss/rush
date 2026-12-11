@@ -765,8 +765,10 @@ def tap_suggestion(device: DeviceController, title: str, result: WatchResult, sl
     checked: if the list moved and another video was opened, go back and
     report False."""
     wanted = normalize_title(title)
+    nudges = 0
     try:
-        for _ in range(pages + 1):
+        scrolls = 0
+        while scrolls <= pages:
             elements = device.ui_elements()
             width, height = _screen(elements)
             top = _player_bottom(elements)
@@ -785,13 +787,15 @@ def tap_suggestion(device: DeviceController, title: str, result: WatchResult, sl
                     result.notes.append(f"suggestion: tapped {title[:60]!r} but no video page opened")
                     return False
                 return True
-            if card is not None:
+            if card is not None and nudges < 3:
                 # Too close to the bottom edge: a tap there can land on the
                 # phone's navigation bar. Bring the card up a little first.
+                nudges += 1
                 device.swipe(width // 2, int(height * 0.7), width // 2, int(height * 0.45), 600)
                 sleep(2)
                 continue
             device.swipe(width // 2, int(height * 0.85), width // 2, int(height * 0.5), 600)
+            scrolls += 1
             sleep(2)
         result.notes.append("suggestion: card no longer on the page")
         return False
