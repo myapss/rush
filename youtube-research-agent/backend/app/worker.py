@@ -14,9 +14,9 @@ from app.agent.scheduler import campaigns_due
 from app.config import get_settings
 from app.db import session_scope
 from sqlalchemy import select
-from app.models import DeviceConnection, DeviceStatus, ResearchSession, SessionStatus, utcnow
+from app.models import AgentSettings, DeviceConnection, DeviceStatus, ResearchSession, SampleVideo, SessionStatus, utcnow
 from app.services.device import DeviceError
-from app.services import progress
+from app.services import phones, progress
 from app.services.devicefarm import LazyPhoneDevice
 from app.services.youtube import YouTubeError
 
@@ -27,6 +27,8 @@ celery_app = Celery("research", broker=settings.redis_url, backend=settings.redi
 celery_app.conf.update(
     task_acks_late=True,
     worker_prefetch_multiplier=1,
+    # One process per parallel run (each run holds its own phone).
+    worker_concurrency=max(1, min(20, settings.max_parallel_runs)),
     task_track_started=True,
     timezone="UTC",
     beat_schedule={
@@ -38,7 +40,6 @@ celery_app.conf.update(
     },
 )
 
-DEVICE_LOCK = "research:device-lock"
 LOCK_TIMEOUT = settings.session_stale_after_minutes * 60
 
 
@@ -48,10 +49,10 @@ def _redis() -> redis.Redis:
 
 @worker_ready.connect
 def _recover_after_restart(**_kwargs) -> None:
-    """This is the only worker and it runs one task at a time, so when it
-    starts no run can be in progress: a run that a restart or redeploy cut
-    off would otherwise keep the device lock (new runs skipped), stay
-    'running' until the stale timeout, and leave the phone on."""
+    """This is the only worker, so when it starts no run can be in progress:
+    a run that a restart or redeploy cut off would otherwise keep its phone
+    lock (new runs skipped), stay 'running' until the stale timeout, and
+    leave its phone on."""
     try:
         recover_interrupted_runs()
     except Exception:  # noqa: BLE001 - never stop the worker from starting
@@ -60,7 +61,9 @@ def _recover_after_restart(**_kwargs) -> None:
 
 def recover_interrupted_runs() -> int:
     r = _redis()
-    r.delete(DEVICE_LOCK)
+    held = phones.busy_phone_ids(r)
+    for key in list(r.scan_iter(phones.PHONE_LOCK_PREFIX + "*")) + [phones.CLAIM_MUTEX]:
+        r.delete(key)
     for key in r.scan_iter("research:queued:*"):
         r.delete(key)
     now = utcnow()
@@ -72,14 +75,17 @@ def recover_interrupted_runs() -> int:
             s.error = "The worker restarted during this run; marked aborted"
             activity.record(db, "session_aborted", s.error, campaign_id=s.campaign_id, session_id=s.id, level="warning")
             progress.finish(s.campaign_id, "Run interrupted: the worker restarted")
-    power = runtime.build_phone_power()
-    if power is not None:
+    # Stop the phones the cut-off runs were using (never a phone nobody here locked).
+    for phone_id in held - {phones.FIXED_PHONE}:
+        power = runtime.build_phone_power(phone_id)
+        if power is None:
+            break
         try:
             if power.phone.status() not in ("stopped",):
                 power.phone.stop()
-                log.info("Stopped the DeviceFarm phone left on by an interrupted run")
+                log.info("Stopped DeviceFarm phone %s left on by an interrupted run", phone_id)
         except Exception as exc:  # noqa: BLE001
-            log.warning("Could not check/stop the phone after restart: %s", exc)
+            log.warning("Could not check/stop phone %s after restart: %s", phone_id, exc)
     return len(cut_off)
 
 
@@ -89,22 +95,27 @@ QUEUED_KEY = "research:queued:{}"
 @celery_app.task(name="app.worker.scheduler_tick")
 def scheduler_tick() -> list[int]:
     with session_scope() as db:
-        due = campaigns_due(db, utcnow())
+        due = campaigns_due(db, utcnow(), max_parallel=settings.max_parallel_runs)
     if not due:
         return []
     r = _redis()
-    if r.exists(DEVICE_LOCK):
-        return []  # a run is in progress; it will be due again afterwards if needed
-    # At most one queued scheduled run per campaign.
-    if not r.set(QUEUED_KEY.format(due[0]), "1", nx=True, ex=LOCK_TIMEOUT):
-        return []
-    run_research_session.delay(due[0], "schedule")
-    return due[:1]
+    # Free slots: parallel limit minus runs holding a phone and runs queued but not started.
+    free = (max(1, settings.max_parallel_runs) - len(phones.busy_phone_ids(r))
+            - sum(1 for _ in r.scan_iter("research:queued:*")))
+    started = []
+    for cid in due:
+        if len(started) >= free:
+            break
+        # At most one queued scheduled run per campaign.
+        if r.set(QUEUED_KEY.format(cid), "1", nx=True, ex=LOCK_TIMEOUT):
+            run_research_session.delay(cid, "schedule")
+            started.append(cid)
+    return started
 
 
 def _still_due(campaign_id: int) -> bool:
     with session_scope() as db:
-        return campaign_id in campaigns_due(db, utcnow())
+        return campaign_id in campaigns_due(db, utcnow(), max_parallel=settings.max_parallel_runs)
 
 
 @celery_app.task(
@@ -126,25 +137,45 @@ def run_research_session(self, campaign_id: int, trigger: str = "schedule") -> i
         if not _still_due(campaign_id):
             log.info("Scheduled run for campaign %s is no longer due; not starting it", campaign_id)
             return None
-    # One session at a time: there is exactly one research phone.
-    lock = _redis().lock(DEVICE_LOCK, timeout=LOCK_TIMEOUT, blocking=False)
-    if not lock.acquire():
-        log.info("Device busy; skipping session for campaign %s", campaign_id)
-        progress.finish(campaign_id, "Skipped: another run is still in progress")
+    claim, why = _claim(_wanted_phone(campaign_id=campaign_id))
+    if claim is None:
+        log.info("No phone for campaign %s: %s", campaign_id, why)
+        progress.finish(campaign_id, f"Skipped: {why}")
         return None
-    progress.set_state(campaign_id, "running", "Run started")
+    progress.set_state(campaign_id, "running", f"Run started on {claim.name}" if claim.phone_id else "Run started")
     try:
-        with _phone_for_run(campaign_id) as run:
+        with _phone_for_run(campaign_id, claim.phone_id) as run:
             return _agent_for(run).run_session(campaign_id, trigger)
     except Exception as exc:
         progress.finish(campaign_id, f"Run failed: {exc}")
         raise
     finally:
         progress.finish(campaign_id)
-        try:
-            lock.release()
-        except redis.exceptions.LockError:
-            pass
+        claim.release()
+
+
+def _wanted_phone(campaign_id: int | None = None, sample_id: int | None = None) -> str | None:
+    """The campaign's chosen phone, or None for any free phone."""
+    with session_scope() as db:
+        if sample_id is not None:
+            sample = db.get(SampleVideo, sample_id)
+            campaign_id = sample.campaign_id if sample else None
+        if campaign_id is None:
+            return None
+        s = db.scalars(select(AgentSettings).where(AgentSettings.campaign_id == campaign_id)).first()
+        return s.phone_id if s else None
+
+
+def _claim(wanted: str | None) -> tuple[phones.Claim | None, str]:
+    df = runtime.devicefarm_enabled()
+    return phones.claim_phone(
+        _redis(),
+        wanted=wanted if df else None,
+        default_id=settings.devicefarm_phone_id if df else None,
+        fetch=runtime.list_phones,
+        max_parallel=settings.max_parallel_runs,
+        timeout_s=LOCK_TIMEOUT,
+    )
 
 
 def _is_redelivery(task) -> bool:
@@ -152,10 +183,19 @@ def _is_redelivery(task) -> bool:
     return bool(info.get("redelivered"))
 
 
-@celery_app.task(name="app.worker.analyse_sample", autoretry_for=(YouTubeError,), retry_backoff=30, max_retries=3)
-def analyse_sample(sample_id: int) -> bool:
-    with _phone_for_run(None) as run:
-        return _agent_for(run).analyse_sample(sample_id)
+@celery_app.task(name="app.worker.analyse_sample", bind=True, autoretry_for=(YouTubeError,), retry_backoff=30,
+                 max_retries=3)
+def analyse_sample(self, sample_id: int) -> bool:
+    claim, why = _claim(_wanted_phone(sample_id=sample_id))
+    if claim is None:
+        # Wait for the phone (up to about an hour) rather than analyse blind.
+        log.info("Sample %s waiting for a phone: %s", sample_id, why)
+        raise self.retry(countdown=120, max_retries=30)
+    try:
+        with _phone_for_run(None, claim.phone_id) as run:
+            return _agent_for(run).analyse_sample(sample_id)
+    finally:
+        claim.release()
 
 
 class _phone_for_run:
@@ -163,17 +203,21 @@ class _phone_for_run:
     first use (LazyPhoneDevice) and is stopped when the run ends. Otherwise a
     no-op, and the fixed DEVICE_ADB_ADDRESS is used."""
 
-    def __init__(self, campaign_id: int | None) -> None:
+    def __init__(self, campaign_id: int | None, phone_id: str | None = None) -> None:
         self.campaign_id = campaign_id
+        self.phone_id = phone_id
         self.device = None
 
     def __enter__(self) -> "_phone_for_run":
-        power = runtime.build_phone_power()
+        power = runtime.build_phone_power(self.phone_id)
         if power is not None:
             self.device = LazyPhoneDevice(
                 power,
-                lambda address: runtime.build_fallback_device(address, on_switch=self.note_switch),
+                lambda address: runtime.build_fallback_device(address, on_switch=self.note_switch,
+                                                              phone_id=self.phone_id),
                 on_event=self.note,
+                install=((settings.device_youtube_package, settings.devicefarm_youtube_app_id)
+                         if settings.devicefarm_youtube_app_id else None),
             )
         return self
 
@@ -221,7 +265,7 @@ def check_device(connect: bool = False) -> str:
             dev.last_error = "DEVICE_ADB_ADDRESS is not set"
             return dev.status.value
         # Avoid touching the device while a session is using it.
-        if _redis().get(DEVICE_LOCK) is not None and not connect:
+        if phones.busy_phone_ids(_redis()) and not connect:
             return dev.status.value
         try:
             info = device.connect() if connect else device.status()
@@ -246,6 +290,7 @@ def _devicefarm_status() -> str:
     """Report the phone's power state without starting or connecting to it:
     in DeviceFarm power mode the phone is normally off between runs."""
     power = runtime.build_phone_power()
+    phones.known_phones(_redis(), runtime.list_phones)  # keep the dashboard's phone list fresh
     try:
         state = power.phone.status() if power else "unknown"
         error = None
@@ -259,7 +304,7 @@ def _devicefarm_status() -> str:
         if error:
             dev.status = DeviceStatus.ERROR
             dev.last_error = f"DeviceFarm API: {error}"
-        elif state == "running" and _redis().get(DEVICE_LOCK) is not None:
+        elif state == "running" and settings.devicefarm_phone_id in phones.busy_phone_ids(_redis()):
             dev.status = DeviceStatus.CONNECTED
             dev.last_seen_at = utcnow()
             dev.last_error = "In use by a research run"

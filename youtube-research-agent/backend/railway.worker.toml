@@ -1,11 +1,12 @@
 # Railway service "worker". Root directory: /youtube-research-agent/backend
 # Config file path: /youtube-research-agent/backend/railway.worker.toml
-# Run exactly one replica: there is one research phone (concurrency=1).
+# Run exactly one replica. It runs MAX_PARALLEL_RUNS research runs at once
+# (default 1), each on its own DeviceFarm phone (see worker_concurrency).
 [build]
 builder = "DOCKERFILE"
 dockerfilePath = "Dockerfile"
 watchPatterns = ["/youtube-research-agent/backend/**"]
 
 [deploy]
-startCommand = "celery -A app.worker.celery_app worker --loglevel=info --concurrency=1"
+startCommand = "celery -A app.worker.celery_app worker --loglevel=info"
 restartPolicyType = "ALWAYS"

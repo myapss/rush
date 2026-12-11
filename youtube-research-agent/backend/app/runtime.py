@@ -15,13 +15,22 @@ def devicefarm_enabled() -> bool:
     return bool(s.devicefarm_api_key and s.devicefarm_phone_id)
 
 
-def build_phone_power() -> PhonePower | None:
-    """Start/stop wrapper for the DeviceFarm phone, or None when not configured."""
+def build_phone_power(phone_id: str | None = None) -> PhonePower | None:
+    """Start/stop wrapper for a DeviceFarm phone (default: DEVICEFARM_PHONE_ID),
+    or None when not configured."""
     s = get_settings()
     if not devicefarm_enabled():
         return None
-    phone = DeviceFarmPhone(s.devicefarm_api_key or "", s.devicefarm_phone_id or "", s.devicefarm_api_url)
+    phone = DeviceFarmPhone(s.devicefarm_api_key or "", phone_id or s.devicefarm_phone_id or "", s.devicefarm_api_url)
     return PhonePower(phone, s.devicefarm_max_minutes, use_adb=s.devicefarm_transport.lower() == "adb")
+
+
+def list_phones() -> list[dict]:
+    """The DeviceFarm account's phones (id, name, brand, model, android, status)."""
+    from app.services.devicefarm import list_phones as _list
+
+    s = get_settings()
+    return _list(s.devicefarm_api_key or "", s.devicefarm_api_url)
 
 
 def build_device(address: str | None = None) -> AdbDeviceController | None:
@@ -38,11 +47,11 @@ def build_device(address: str | None = None) -> AdbDeviceController | None:
     )
 
 
-def build_fallback_device(address: str | None, on_switch=None):
+def build_fallback_device(address: str | None, on_switch=None, phone_id: str | None = None):
     """DeviceFarm power mode: ADB at `address` first, DeviceFarm's HTTPS API
     if ADB cannot connect (or there is no address)."""
     s = get_settings()
-    phone = DeviceFarmPhone(s.devicefarm_api_key or "", s.devicefarm_phone_id or "", s.devicefarm_api_url)
+    phone = DeviceFarmPhone(s.devicefarm_api_key or "", phone_id or s.devicefarm_phone_id or "", s.devicefarm_api_url)
     rest = DeviceFarmRestController(phone, youtube_package=s.device_youtube_package)
     use_adb = bool(address) and s.devicefarm_transport.lower() == "adb"
     return FallbackDeviceController(build_device(address) if use_adb else None, rest, on_switch=on_switch)

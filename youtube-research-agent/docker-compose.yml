@@ -54,8 +54,8 @@ services:
 
   worker:
     <<: *backend
-    # concurrency=1: there is exactly one research phone.
-    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info", "--concurrency=1"]
+    # Concurrency = MAX_PARALLEL_RUNS (one run per phone), set in app/worker.py.
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info"]
     depends_on:
       migrate:
         condition: service_completed_successfully

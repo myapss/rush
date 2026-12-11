@@ -74,6 +74,8 @@ class SettingsIn(BaseModel):
     daily_app_lookup_limit: int | None = Field(default=None, ge=0, le=50)
     ad_skip_after_seconds: int | None = Field(default=None, ge=0, le=60)
     ads_watched_in_full_per_10: int | None = Field(default=None, ge=0, le=10)
+    # "" = any free phone
+    phone_id: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9-]*$")
 
     @field_validator("operating_days")
     @classmethod
@@ -126,6 +128,7 @@ class SettingsOut(ORM):
     daily_app_lookup_limit: int
     ad_skip_after_seconds: int
     ads_watched_in_full_per_10: int
+    phone_id: str | None = None
 
 
 class CampaignOut(ORM):

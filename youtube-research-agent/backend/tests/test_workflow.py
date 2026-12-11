@@ -515,11 +515,26 @@ def test_worker_restart_releases_an_interrupted_run(client, monkeypatch):
     with session_factory()() as db:
         db.add(ResearchSession(campaign_id=cid, trigger="manual", status=SessionStatus.RUNNING))
         db.commit()
-    worker._redis().set(worker.DEVICE_LOCK, "held-by-a-killed-run")
-    monkeypatch.setattr(worker.runtime, "build_phone_power", lambda: None)
+    lock = worker.phones.PHONE_LOCK.format("phone-2")
+    worker._redis().set(lock, "held-by-a-killed-run")
+    stopped = []
+
+    class FakePhone:
+        def status(self):
+            return "running"
+
+        def stop(self):
+            stopped.append(True)
+
+    class FakePower:
+        phone = FakePhone()
+
+    asked = []
+    monkeypatch.setattr(worker.runtime, "build_phone_power", lambda pid=None: asked.append(pid) or FakePower())
 
     assert worker.recover_interrupted_runs() == 1
-    assert not worker._redis().exists(worker.DEVICE_LOCK)
+    assert not worker._redis().exists(lock)
+    assert asked == ["phone-2"] and stopped == [True]  # only the phone the cut-off run held
     with session_factory()() as db:
         s = db.scalars(select(ResearchSession)).one()
         assert s.status == SessionStatus.ABORTED and "restarted" in s.error
@@ -530,7 +545,7 @@ def test_a_run_redelivered_after_a_restart_is_not_replayed(client, monkeypatch):
 
     cid = create(client)
     started = []
-    monkeypatch.setattr(worker, "_phone_for_run", lambda c: started.append(c))
+    monkeypatch.setattr(worker, "_phone_for_run", lambda c, p=None: started.append(c))
 
     worker.run_research_session.push_request(delivery_info={"redelivered": True})
     try:
@@ -545,9 +560,10 @@ def test_scheduler_queues_at_most_one_run_and_none_during_a_run(client, monkeypa
 
     cid = create(client)
     r = worker._redis()
-    r.delete(worker.DEVICE_LOCK, worker.QUEUED_KEY.format(cid))
+    lock = worker.phones.PHONE_LOCK.format("phone-1")
+    r.delete(lock, worker.QUEUED_KEY.format(cid))
     queued = []
-    monkeypatch.setattr(worker, "campaigns_due", lambda db, now: [cid])
+    monkeypatch.setattr(worker, "campaigns_due", lambda db, now, max_parallel=1: [cid])
     monkeypatch.setattr(worker.run_research_session, "delay", lambda *a: queued.append(a))
 
     assert worker.scheduler_tick.run() == [cid]
@@ -555,11 +571,11 @@ def test_scheduler_queues_at_most_one_run_and_none_during_a_run(client, monkeypa
     assert queued == [(cid, "schedule")]
 
     r.delete(worker.QUEUED_KEY.format(cid))
-    r.set(worker.DEVICE_LOCK, "busy")
+    r.set(lock, "busy")
     try:
         assert worker.scheduler_tick.run() == []  # a run is in progress
     finally:
-        r.delete(worker.DEVICE_LOCK)
+        r.delete(lock)
     assert len(queued) == 1
 
 
@@ -569,7 +585,7 @@ def test_a_scheduled_run_that_is_no_longer_due_does_nothing(client, monkeypatch)
     cid = create(client)
     started = []
     monkeypatch.setattr(worker, "_still_due", lambda c: False)
-    monkeypatch.setattr(worker, "_phone_for_run", lambda c: started.append(c))
+    monkeypatch.setattr(worker, "_phone_for_run", lambda c, p=None: started.append(c))
     worker._redis().set(worker.QUEUED_KEY.format(cid), "1")
     assert worker.run_research_session.run(cid, "schedule") is None
     assert started == [] and not worker._redis().exists(worker.QUEUED_KEY.format(cid))

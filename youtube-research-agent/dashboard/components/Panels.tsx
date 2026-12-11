@@ -12,6 +12,7 @@ import {
   type DailyReport,
   type Decision,
   type Draft,
+  type PhonesResponse,
   type YouTubeAccount,
   type ResearchSession,
   type Video,
@@ -530,6 +531,12 @@ export function SettingsPanel({
   const [form, setForm] = useState<AgentSettings>(settings);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [phones, setPhones] = useState<PhonesResponse | null>(null);
+  useEffect(() => {
+    api<PhonesResponse>("/phones")
+      .then(setPhones)
+      .catch((e) => setPhones({ phones: [], default_phone_id: null, error: (e as Error).message }));
+  }, []);
   return (
     <form
       className="settings"
@@ -545,6 +552,28 @@ export function SettingsPanel({
         }
       }}
     >
+      <label>
+        Phone for this campaign&apos;s runs
+        <select
+          value={form.phone_id ?? ""}
+          onChange={(e) => setForm({ ...form, phone_id: e.target.value })}
+        >
+          <option value="">Any free phone</option>
+          {(phones?.phones ?? []).map((p) => (
+            <option key={p.id} value={p.id}>
+              {[p.name ?? p.id, [p.brand, p.model].filter(Boolean).join(" "), p.android, p.status]
+                .filter(Boolean)
+                .join(" · ")}
+              {p.in_use_by_run ? " · in use by a run" : ""}
+              {p.id === phones?.default_phone_id ? " · default" : ""}
+            </option>
+          ))}
+          {form.phone_id && !(phones?.phones ?? []).some((p) => p.id === form.phone_id) ? (
+            <option value={form.phone_id}>{form.phone_id} (not in the DeviceFarm list)</option>
+          ) : null}
+        </select>
+        {phones?.error ? <small className="muted">Phone list unavailable: {phones.error}</small> : null}
+      </label>
       <label>
         Time zone (IANA, e.g. Europe/London)
         <input value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} />

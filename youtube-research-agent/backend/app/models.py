@@ -202,6 +202,8 @@ class AgentSettings(Base):
     # ads 1..N of every 10 play to the end (fixed rotation, not random)
     ad_skip_after_seconds: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     ads_watched_in_full_per_10: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # DeviceFarm phone for this campaign's runs; None = any free phone
+    phone_id: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
     campaign: Mapped[Campaign] = relationship(back_populates="settings")

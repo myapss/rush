@@ -335,7 +335,7 @@ def update_agent_settings(campaign_id: int, body: SettingsIn, db: Session = Depe
     c = _campaign(db, campaign_id)
     changes = body.model_dump(exclude_none=True)
     for key, value in changes.items():
-        setattr(c.settings, key, value)
+        setattr(c.settings, key, value or None if key == "phone_id" else value)
     activity.record(db, "settings_changed", f"Settings updated: {', '.join(changes) or 'no changes'}",
                     campaign_id=c.id, data=changes)
     db.commit()
@@ -580,6 +580,33 @@ def check_device(db: Session = Depends(get_db), dispatcher: Dispatcher = Depends
     db.expire_all()
     return db.scalars(select(DeviceConnection).order_by(DeviceConnection.id)).first()
 
+
+
+@router.get("/phones")
+def list_phones() -> dict:
+    """DeviceFarm phones a campaign can be set to use. Read from DeviceFarm
+    when this service has the API key, otherwise the worker's last list."""
+    import redis
+
+    from app import runtime
+    from app.config import get_settings
+    from app.services import phones
+
+    s = get_settings()
+    r = redis.Redis.from_url(s.redis_url)
+
+    def fetch():
+        if not s.devicefarm_api_key:
+            raise RuntimeError("no DeviceFarm key on this service")
+        return runtime.list_phones()
+
+    found, error = phones.known_phones(r, fetch)
+    busy = phones.busy_phone_ids(r)
+    return {
+        "phones": [{**p, "in_use_by_run": p["id"] in busy} for p in found],
+        "default_phone_id": s.devicefarm_phone_id,
+        "error": error if not found else None,
+    }
 
 
 # --------------------------------------------------------------------------

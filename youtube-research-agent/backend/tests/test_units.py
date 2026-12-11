@@ -145,6 +145,7 @@ def test_adb_controller_has_no_text_input_or_free_shell():
     assert public == {
         "connect", "status", "ensure_connected", "open_app", "open_video", "screenshot",
         "ui_elements", "tap", "swipe", "press_back", "stop_playback", "type_search",
+        "has_package",  # read-only: pm path <package>
     }
 
 

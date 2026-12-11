@@ -5,9 +5,11 @@ run.
 Only the documented REST routes the official DeviceFarm connector uses are
 called (base ``https://devicefarm.io/api/v1``, ``Authorization: Bearer``):
 
+    GET  /phones                 list the account's phones
     GET  /phones/{id}            status
     POST /phones/{id}/start      {"max_minutes": n}  (DeviceFarm stops it at the deadline)
     POST /phones/{id}/stop
+    POST /phones/{id}/apps       {"app_id": ...}  install an app from the account's catalog
     PUT  /phones/{id}/adb        {"enabled": true}
     GET  /phones/{id}/adb        {"host", "port", "password"}
 
@@ -40,6 +42,34 @@ class DeviceFarmError(Exception):
 # Documented transient answers: retry after Retry-After (or a short pause).
 RETRY_STATUSES = {429, 503}
 MAX_RETRY_WAIT_S = 30.0
+
+
+PHONE_FIELDS = ("id", "name", "brand", "model", "android", "status")
+
+
+def list_phones(api_key: str, base_url: str = "https://devicefarm.io", http: httpx.Client | None = None) -> list[dict]:
+    """The account's phones, with only the fields the dashboard shows
+    (never ADB passwords or other connection details)."""
+    if not api_key:
+        raise DeviceFarmError("DEVICEFARM_API_KEY is not set")
+    client = http or httpx.Client(timeout=30.0)
+    try:
+        resp = client.get(base_url.rstrip("/") + "/api/v1/phones",
+                          headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"})
+    except httpx.HTTPError as exc:
+        raise DeviceFarmError(f"DeviceFarm unreachable: {exc}") from exc
+    try:
+        payload = resp.json()
+    except ValueError:
+        payload = {}
+    if resp.status_code >= 400 or (isinstance(payload, dict) and payload.get("error")):
+        raise DeviceFarmError(f"DeviceFarm GET /phones failed ({resp.status_code})", http_status=resp.status_code)
+    data = payload.get("data", payload) if isinstance(payload, dict) else payload
+    if isinstance(data, dict):
+        data = data.get("phones") or data.get("items") or []
+    phones = [{k: p.get(k) for k in PHONE_FIELDS} for p in data or [] if isinstance(p, dict) and p.get("id")]
+    phones.sort(key=lambda p: (str(p.get("name") or ""), str(p["id"])))
+    return phones
 
 
 class DeviceFarmPhone:
@@ -109,6 +139,10 @@ class DeviceFarmPhone:
 
     def start(self, max_minutes: int) -> str:
         return str(self._call("POST", "/start", {"max_minutes": int(max_minutes)}).get("status", ""))
+
+    def install_app(self, app_id: str) -> None:
+        """Install an app from the account's DeviceFarm app catalog (phone must be running)."""
+        self._call("POST", "/apps", {"app_id": app_id})
 
     def stop(self) -> None:
         self._call("POST", "/stop")
@@ -370,7 +404,13 @@ class LazyPhoneDevice:
         power: PhonePower,
         build: Callable[[str | None], Any],
         on_event: Callable[[str, str, str], None] | None = None,
+        install: tuple[str, str] | None = None,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
+        # install: (package, DeviceFarm catalog app id) to install on a phone
+        # that lacks it, e.g. a newly added phone without YouTube.
+        self._install = install
+        self._sleep = sleep
         self._power = power
         self._build = build
         self._on_event = on_event or (lambda event, message, level: None)
@@ -390,9 +430,30 @@ class LazyPhoneDevice:
             self._failed = f"Phone could not be started: {self._power.error}"
             self._on_event("device_power", f"{self._failed}; continuing without it", "warning")
             raise DeviceUnavailable(self._failed)
-        self._device = self._build(address)
+        device = self._build(address)
         self._on_event("device_power", "Phone started (it is stopped when the run ends)", "info")
+        if self._install:
+            self._install_if_missing(device, *self._install)
+        self._device = device
         return self._device
+
+    def _install_if_missing(self, device, package: str, app_id: str, timeout_s: float = 300.0) -> None:
+        try:
+            if device.has_package(package):
+                return
+            self._on_event("device_app", f"{package} is not on this phone; installing it from DeviceFarm", "info")
+            self._power.phone.install_app(app_id)
+            waited = 0.0
+            while waited < timeout_s:
+                self._sleep(10.0)
+                waited += 10.0
+                if device.has_package(package):
+                    self._on_event("device_app", f"{package} installed", "info")
+                    return
+            self._on_event("device_app", f"{package} did not finish installing within {int(timeout_s)} s",
+                           "warning")
+        except Exception as exc:  # noqa: BLE001 - the run reports a missing app clearly later
+            self._on_event("device_app", f"Could not install {package}: {exc}", "warning")
 
     @property
     def started(self) -> bool:

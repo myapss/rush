@@ -79,6 +79,13 @@ class Settings(BaseSettings):
     # "adb": ADB first, HTTPS fallback. On DeviceFarm phones ADB has proved
     # unreliable (refused connections, empty screen reads and screenshots).
     devicefarm_transport: str = "https"
+    # Research runs at the same time, each on its own phone. 1 = one run at a
+    # time (any free phone, or the campaign's chosen phone). Also sets the
+    # worker's concurrency (max 20). More runs use phone minutes that much faster.
+    max_parallel_runs: int = 1
+    # DeviceFarm catalog app id of the YouTube app: installed automatically on
+    # a phone that doesn't have it (e.g. a newly added phone). Empty = never.
+    devicefarm_youtube_app_id: str | None = None
 
     # --- Posting approved comments (optional) ---------------------------
     # Google Cloud OAuth client (type "Web application") with the YouTube Data

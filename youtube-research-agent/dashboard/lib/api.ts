@@ -56,6 +56,24 @@ export interface AgentSettings {
   daily_app_lookup_limit: number;
   ad_skip_after_seconds: number;
   ads_watched_in_full_per_10: number;
+  /** DeviceFarm phone for this campaign; null/"" = any free phone */
+  phone_id: string | null;
+}
+
+export interface Phone {
+  id: string;
+  name: string | null;
+  brand: string | null;
+  model: string | null;
+  android: string | null;
+  status: string | null;
+  in_use_by_run: boolean;
+}
+
+export interface PhonesResponse {
+  phones: Phone[];
+  default_phone_id: string | null;
+  error: string | null;
 }
 
 export interface CampaignDetail {

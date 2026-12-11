@@ -47,9 +47,9 @@ def abort_stale_sessions(db: Session, now: datetime) -> int:
     return len(stale)
 
 
-def campaigns_due(db: Session, now: datetime) -> list[int]:
+def campaigns_due(db: Session, now: datetime, max_parallel: int = 1) -> list[int]:
     """Update each running campaign's agent_state and return campaigns due for a session,
-    longest-waiting first. Only one session runs at a time (single device)."""
+    longest-waiting first. At most `max_parallel` sessions run at once (one per phone)."""
     abort_stale_sessions(db, now)
     due: list[tuple[datetime, int]] = []
     campaigns = db.scalars(select(Campaign).where(Campaign.status == CampaignStatus.RUNNING)).all()
@@ -93,8 +93,8 @@ def campaigns_due(db: Session, now: datetime) -> list[int]:
                 if c.agent_state != AgentState.ERROR:
                     _set_state(db, c, AgentState.WAITING, f"Next session at {next_at.isoformat(timespec='minutes')}")
                 continue
-        if any_running:
-            _set_state(db, c, AgentState.WAITING, "Waiting for the device (another session is running)")
+        if (any_running or 0) >= max(1, max_parallel):
+            _set_state(db, c, AgentState.WAITING, "Waiting for a phone (another session is running)")
             continue
         due.append((c.last_session_finished_at or c.created_at, c.id))
     due.sort()

@@ -52,7 +52,7 @@ and optional keywords. It then runs on a schedule:
                                                               │
                          PostgreSQL ◀── SQLAlchemy ───────────┤
                                                               │ enqueue
- Celery beat ── scheduler_tick (every 60 s) ──▶ Redis ──▶ Celery worker (concurrency 1)
+ Celery beat ── scheduler_tick (every 60 s) ──▶ Redis ──▶ Celery worker (MAX_PARALLEL_RUNS, one run per phone)
                                                               │
               ┌───────────────────────────────┬───────────────┴────────────────┐
               ▼                               ▼                                ▼
@@ -153,7 +153,7 @@ export DATABASE_URL=postgresql+psycopg://research:research@localhost:5432/resear
 export REDIS_URL=redis://localhost:6379/0
 alembic upgrade head
 uvicorn app.main:app --reload                                    # API on :8000
-celery -A app.worker.celery_app worker --loglevel=info --concurrency=1
+celery -A app.worker.celery_app worker --loglevel=info   # concurrency = MAX_PARALLEL_RUNS
 celery -A app.worker.celery_app beat --loglevel=info
 
 # Dashboard
@@ -230,9 +230,9 @@ OAuth project's quota. **Disconnect** revokes the grant at Google and deletes it
   requests that don't come through the dashboard.
 * **Managed services**: point `DATABASE_URL` and `REDIS_URL` at managed
   PostgreSQL and Redis, run `alembic upgrade head` once per release, then
-  deploy the `backend` image three times (API, `celery … worker
-  --concurrency=1`, `celery … beat`; run exactly **one** beat and **one**
-  worker) and the `dashboard` image with `BACKEND_URL` and `API_AUTH_TOKEN`.
+  deploy the `backend` image three times (API, `celery … worker`,
+  `celery … beat`; run exactly **one** beat and **one** worker; the worker
+  runs `MAX_PARALLEL_RUNS` research runs at once, each on its own phone) and the `dashboard` image with `BACKEND_URL` and `API_AUTH_TOKEN`.
 * Back up the PostgreSQL volume; it holds all research history.
 
 ## Safety and compliance

@@ -138,6 +138,9 @@ class GuardedController:
         raise NotImplementedError
 
     # -- apps & playback (research only) ----------------------------------
+    def has_package(self, package: str) -> bool:
+        return "package:" in self._shell("pm", "path", package)
+
     def open_app(self, package: str) -> None:
         if package not in self.allowed_packages:
             raise DeviceError(f"Opening {package!r} is not allowed (allowed: {sorted(self.allowed_packages)})")
