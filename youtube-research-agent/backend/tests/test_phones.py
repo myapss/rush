@@ -12,7 +12,7 @@ from tests.test_workflow import create
 PHONES = [
     {"id": "p1", "name": "Phone 1", "status": "stopped"},
     {"id": "p2", "name": "Phone 2", "status": "stopped"},
-    {"id": "p3", "name": "Phone 3", "status": "running"},  # someone is using it by hand
+    {"id": "p3", "name": "Phone 3", "status": "running"},  # left on: a run restarts it
 ]
 
 
@@ -36,12 +36,14 @@ def claim(r, wanted=None, max_parallel=10, fetch=lambda: PHONES, default="p1"):
                               max_parallel=max_parallel, timeout_s=60)
 
 
-def test_runs_take_different_free_phones_and_skip_one_in_use_by_hand(r):
+def test_runs_take_different_free_phones_stopped_ones_first(r):
     a, _ = claim(r)
     b, _ = claim(r)
-    c, why = claim(r)
-    assert (a.phone_id, b.phone_id) == ("p1", "p2")  # default phone first
-    assert c is None and "no phone is free" in why  # p3 is running outside the agent
+    c, _ = claim(r)
+    d, why = claim(r)
+    # default phone first, then other stopped phones, then the running one (it gets restarted)
+    assert (a.phone_id, b.phone_id, c.phone_id) == ("p1", "p2", "p3")
+    assert d is None and "no phone is free" in why
     a.release()
     again, _ = claim(r)
     assert again.phone_id == "p1"

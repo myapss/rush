@@ -27,6 +27,10 @@ celery_app = Celery("research", broker=settings.redis_url, backend=settings.redi
 celery_app.conf.update(
     task_acks_late=True,
     worker_prefetch_multiplier=1,
+    # Redis hands an unacknowledged task out again after this long. Runs can
+    # last up to the stale timeout, so wait longer than that (default 1 h
+    # re-queued every run over an hour).
+    broker_transport_options={"visibility_timeout": settings.session_stale_after_minutes * 60 + 3600},
     # One process per parallel run (each run holds its own phone).
     worker_concurrency=max(1, min(20, settings.max_parallel_runs)),
     task_track_started=True,

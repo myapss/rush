@@ -147,6 +147,16 @@ class DeviceFarmPhone:
     def stop(self) -> None:
         self._call("POST", "/stop")
 
+    def wait_stopped(self, timeout_s: float = 120.0, poll_s: float = 5.0) -> None:
+        deadline = self._clock() + timeout_s
+        while True:
+            state = self.status()
+            if state == "stopped":
+                return
+            if self._clock() >= deadline:
+                raise DeviceFarmError(f"Phone still {state!r} {int(timeout_s)} s after stopping it")
+            self._sleep(poll_s)
+
     def wait_running(self, timeout_s: float = 240.0, poll_s: float = 6.0) -> None:
         deadline = self._clock() + timeout_s
         while True:
@@ -191,6 +201,7 @@ class PhonePower:
         # DeviceFarm accepts 5..1440.
         self.max_minutes = max(5, min(1440, int(max_minutes)))
         self.started = False
+        self.restarted = False
         self.running = False
         self.error: str | None = None
         self.adb_error: str | None = None
@@ -199,14 +210,22 @@ class PhonePower:
         """Returns the ADB address, or None. `running` says whether the phone
         is up (then the HTTPS API can drive it even without ADB)."""
         try:
-            if self.phone.status() != "running":
-                # Marked before the call: a start that fails without a clear
-                # answer (start_unconfirmed, a dropped connection) may still
-                # boot the phone and bill it. A stop is safe on a stopped
-                # phone, so exit always sends one after any start attempt.
-                self.started = True
-                log.info("DeviceFarm phone %s starting (max %s min)", self.phone.phone_id, self.max_minutes)
-                self.phone.start(self.max_minutes)
+            state = self.phone.status()
+            # Marked before any call: a start that fails without a clear
+            # answer (start_unconfirmed, a dropped connection) may still boot
+            # the phone and bill it. A stop is safe on a stopped phone, so
+            # exit always sends one after any start attempt.
+            self.started = True
+            if state != "stopped":
+                # Already on (left on, or opened by hand): its screen may be
+                # anywhere (e.g. the notification shade pulled down). Restart
+                # it so the run starts from a clean phone.
+                log.info("DeviceFarm phone %s is %s; restarting it for a clean start", self.phone.phone_id, state)
+                self.restarted = True
+                self.phone.stop()
+                self.phone.wait_stopped()
+            log.info("DeviceFarm phone %s starting (max %s min)", self.phone.phone_id, self.max_minutes)
+            self.phone.start(self.max_minutes)
             self.phone.wait_running()
         except DeviceFarmError as exc:
             self.error = str(exc)
@@ -431,7 +450,9 @@ class LazyPhoneDevice:
             self._on_event("device_power", f"{self._failed}; continuing without it", "warning")
             raise DeviceUnavailable(self._failed)
         device = self._build(address)
-        self._on_event("device_power", "Phone started (it is stopped when the run ends)", "info")
+        self._on_event("device_power", ("Phone was already on: restarted it for a clean start"
+                                         if getattr(self._power, "restarted", False) else "Phone started")
+                       + " (it is stopped when the run ends)", "info")
         if self._install:
             self._install_if_missing(device, *self._install)
         self._device = device

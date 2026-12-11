@@ -90,12 +90,14 @@ def test_phone_is_stopped_even_when_the_run_fails():
     assert farm.status == "stopped"
 
 
-def test_phone_already_running_is_left_running():
+def test_phone_already_running_is_restarted_then_stopped():
     farm = FakeFarm(status="running")
-    with PhonePower(phone(farm), max_minutes=10) as address:
-        assert address == "1.2.3.4:27064"
-    assert farm.status == "running"
-    assert not any(c[1] in ("/start", "/stop") for c in farm.calls)
+    power = PhonePower(phone(farm), max_minutes=10)
+    with power as address:
+        assert address == "1.2.3.4:27064" and power.restarted
+        paths = [c[1] for c in farm.calls]
+        assert paths.index("/stop") < paths.index("/start")  # stopped first, then a fresh start
+    assert farm.status == "stopped"
 
 
 def test_start_failure_continues_without_phone():

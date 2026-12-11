@@ -2,8 +2,8 @@
 
 Each run holds a Redis lock on the phone it uses (``research:phone-lock:<id>``),
 so two runs never share a phone. A campaign either names a phone or takes any
-free one. "Free" means: not locked by another run here, and stopped on
-DeviceFarm (a phone someone is using by hand is left alone).
+free one. "Free" means: not locked by another run here. Stopped phones are
+preferred; a phone that is already on is restarted by the run (PhonePower).
 """
 
 from __future__ import annotations
@@ -90,10 +90,11 @@ def claim_phone(
             if error and not phones:
                 candidates = [(default_id, "the default phone")]
             else:
-                free = [p for p in phones if p["id"] not in busy and p.get("status") in ("stopped", None)]
-                free.sort(key=lambda p: p["id"] != default_id)  # default phone first
+                free = [p for p in phones if p["id"] not in busy]
+                # Stopped phones first, then the default phone first.
+                free.sort(key=lambda p: (p.get("status") not in ("stopped", None), p["id"] != default_id))
                 if not free:
-                    return None, "no phone is free (all are in use or not stopped)"
+                    return None, "no phone is free (all are in use by other runs)"
                 candidates = [(p["id"], p.get("name") or p["id"]) for p in free]
         for phone_id, name in candidates:
             lock = r.lock(PHONE_LOCK.format(phone_id), timeout=timeout_s, blocking=False)
