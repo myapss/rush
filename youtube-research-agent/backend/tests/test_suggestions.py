@@ -176,3 +176,22 @@ def test_suggested_ids_are_told_apart_from_youtube_ids():
     assert is_suggested_id(vid) and len(vid) <= 32
     assert vid == suggested_id("sourdough  STARTER day 1!", "baker")  # same video, same id
     assert not is_suggested_id("UF8uR6Z6KLc")
+
+
+def test_parse_card_real_phone_descs():
+    """Card texts as the YouTube app on a real phone shows them."""
+    card = parse_card("Steve Jobs - 2005 Stanford Commencement Address - 14 minutes, 46 seconds - "
+                      "Go to channel Steve Jobs Archive - Steve Jobs Archive - 2.1M views - 1 year ago - play video")
+    assert card.title == "Steve Jobs - 2005 Stanford Commencement Address"
+    assert card.channel == "Steve Jobs Archive"
+    assert card.duration_seconds == 886
+    assert card.age == "1 year ago"
+    card = parse_card("Steve Jobs' 2005 Stanford Commencement Address - 15 minutes, 5 seconds - Go to channel "
+                      "Stanford - Stanford - 49 million views - 18 years ago - play video")
+    assert card.views == 49_000_000
+    card = parse_card("Billionaire's Daughter PRETENDS To Be Poor || FULL HD MOVIE - 2 hours, 16 minutes, 56 seconds"
+                      " - Go to channel De Royalz Klan Tales - De Royalz Klan Tales - 1.4 thousand views - 5 hours ago"
+                      " - play video")
+    assert card.views == 1_400
+    assert card.duration_seconds == 2 * 3600 + 16 * 60 + 56
+    assert card.age == "5 hours ago"

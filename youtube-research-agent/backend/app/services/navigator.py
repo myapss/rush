@@ -493,7 +493,9 @@ def parse_result_desc(desc: str) -> tuple[str, str | None] | None:
     if not RESULT_DESC.search(desc) or desc.lower().startswith(("ad ", "sponsored", "shorts")):
         return None
     parts = [p.strip() for p in desc.split(" - ")]
-    title = parts[0]
+    # A title can itself contain " - ": it runs up to the video's length.
+    cut = next((i for i, p in enumerate(parts[1:], 1) if DURATION_PART.match(p)), 1)
+    title = " - ".join(parts[:cut])
     channel = None
     for i, part in enumerate(parts):
         low = part.lower()
@@ -624,7 +626,8 @@ def normalize_title(title: str) -> str:
 
 
 # ---------------------------------------------------------------- suggestions
-SUGGESTION_VIEWS = re.compile(r"^([\d.,]+)\s*([KMB]?)\s+views?$", re.IGNORECASE)
+SUGGESTION_VIEWS = re.compile(
+    r"^([\d.,]+)\s*([KMB]|thousand|million|billion)?\s+views?$", re.IGNORECASE)
 AGE_PART = re.compile(r"\b(second|minute|hour|day|week|month|year)s?\s+ago$", re.IGNORECASE)
 DURATION_UNIT = re.compile(r"(\d+)\s+(hour|minute|second)s?", re.IGNORECASE)
 
@@ -647,7 +650,9 @@ def _views(text: str) -> int | None:
     if not m:
         return None
     number = float(m.group(1).replace(",", ""))
-    return int(number * {"": 1, "K": 1_000, "M": 1_000_000, "B": 1_000_000_000}[m.group(2).upper()])
+    unit = (m.group(2) or "")[:1].upper()  # "thousand" -> K, "million" -> M, "billion" -> B
+    unit = {"T": "K"}.get(unit, unit)
+    return int(number * {"": 1, "K": 1_000, "M": 1_000_000, "B": 1_000_000_000}[unit])
 
 
 def parse_card(desc: str, rank: int = 0) -> SuggestionCard | None:
@@ -658,7 +663,8 @@ def parse_card(desc: str, rank: int = 0) -> SuggestionCard | None:
     if parsed is None:
         return None
     card = SuggestionCard(rank=rank, title=parsed[0], channel=parsed[1])
-    for part in (p.strip() for p in desc.split(" - ")[1:]):
+    title_parts = card.title.count(" - ") + 1
+    for part in (p.strip() for p in desc.split(" - ")[title_parts:]):
         if card.duration_seconds is None and DURATION_PART.match(part):
             mult = {"hour": 3600, "minute": 60, "second": 1}
             card.duration_seconds = sum(int(n) * mult[u.lower()] for n, u in DURATION_UNIT.findall(part))

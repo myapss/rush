@@ -285,7 +285,7 @@ def test_parse_result_desc():
     assert parse_result_desc(
         "How to Make a FACELESS YouTube Channel - Full Course - 12 minutes, 30 seconds - "
         "Go to channel Tube Wealth  - Tube Wealth  - 611 thousand views - 3 years ago - play video"
-    ) == ("How to Make a FACELESS YouTube Channel", "Tube Wealth")
+    ) == ("How to Make a FACELESS YouTube Channel - Full Course", "Tube Wealth")
 
 
 def test_search_in_app_reads_results_in_order():
