@@ -94,6 +94,7 @@ QUEUED_KEY = "research:queued:{}"
 
 @celery_app.task(name="app.worker.scheduler_tick")
 def scheduler_tick() -> list[int]:
+    _ensure_phone_list()
     with session_scope() as db:
         due = campaigns_due(db, utcnow(), max_parallel=settings.max_parallel_runs)
     if not due:
@@ -111,6 +112,19 @@ def scheduler_tick() -> list[int]:
             run_research_session.delay(cid, "schedule")
             started.append(cid)
     return started
+
+
+def _ensure_phone_list() -> None:
+    """Keep the dashboard's phone list filled (the API may not hold the
+    DeviceFarm key): fetch it whenever it is missing."""
+    if not runtime.devicefarm_enabled():
+        return
+    try:
+        r = _redis()
+        if not r.exists(phones.CACHE_KEY):
+            phones.known_phones(r, runtime.list_phones)
+    except Exception as exc:  # noqa: BLE001 - never block scheduling
+        log.warning("Could not refresh the phone list: %s", exc)
 
 
 def _still_due(campaign_id: int) -> bool:

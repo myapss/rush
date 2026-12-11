@@ -597,7 +597,7 @@ def list_phones() -> dict:
 
     def fetch():
         if not s.devicefarm_api_key:
-            raise RuntimeError("no DeviceFarm key on this service")
+            raise RuntimeError("the worker has not saved the phone list yet; reload in a minute")
         return runtime.list_phones()
 
     found, error = phones.known_phones(r, fetch)
