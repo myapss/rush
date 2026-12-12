@@ -267,12 +267,8 @@ def _transition(db: Session, c: Campaign, allowed: set[CampaignStatus], target: 
 @router.post("/campaigns/{campaign_id}/start", response_model=CampaignOut)
 def start(campaign_id: int, db: Session = Depends(get_db), dispatcher: Dispatcher = Depends(get_dispatcher)):
     c = _campaign(db, campaign_id)
-    # Only one campaign uses the single device at a time.
-    for other in db.scalars(select(Campaign).where(Campaign.status == CampaignStatus.RUNNING, Campaign.id != c.id)):
-        other.status = CampaignStatus.PAUSED
-        other.agent_state = AgentState.INACTIVE
-        other.agent_state_detail = f"Paused because campaign #{c.id} was started"
-        activity.record(db, "agent_pause", other.agent_state_detail, campaign_id=other.id)
+    # Other running campaigns keep running: each run claims its own phone, and
+    # MAX_PARALLEL_RUNS decides how many run at once (the rest wait their turn).
     _transition(db, c, {CampaignStatus.IDLE, CampaignStatus.STOPPED}, CampaignStatus.RUNNING, "start")
     dispatcher.run_session(c.id, "manual")
     return c
@@ -288,11 +284,6 @@ def pause(campaign_id: int, db: Session = Depends(get_db)):
 @router.post("/campaigns/{campaign_id}/resume", response_model=CampaignOut)
 def resume(campaign_id: int, db: Session = Depends(get_db)):
     c = _campaign(db, campaign_id)
-    other = db.scalars(
-        select(Campaign).where(Campaign.status == CampaignStatus.RUNNING, Campaign.id != c.id)
-    ).first()
-    if other is not None:
-        raise HTTPException(409, f"Campaign #{other.id} is already running on the device; pause it first")
     _transition(db, c, {CampaignStatus.PAUSED}, CampaignStatus.RUNNING, "resume")
     return c
 

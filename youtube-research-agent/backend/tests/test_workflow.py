@@ -256,14 +256,17 @@ def test_paused_campaign_aborts_session_midway(client, fakes, agent, dispatcher)
         assert s.videos_analysed == 1
 
 
-def test_only_one_campaign_runs_on_the_device(client, dispatcher):
+def test_starting_a_campaign_leaves_the_others_running(client, dispatcher):
+    """Each run claims its own phone; MAX_PARALLEL_RUNS limits how many run at once."""
     dispatcher.run_sessions_inline = False
     a = create(client)
     b = create(client, niche="cast iron cooking")
     client.post(f"/api/campaigns/{a}/start")
     client.post(f"/api/campaigns/{b}/start")
-    assert client.get(f"/api/campaigns/{a}").json()["campaign"]["status"] == "paused"
-    assert client.post(f"/api/campaigns/{a}/resume").status_code == 409
+    assert client.get(f"/api/campaigns/{a}").json()["campaign"]["status"] == "running"
+    assert client.get(f"/api/campaigns/{b}").json()["campaign"]["status"] == "running"
+    client.post(f"/api/campaigns/{a}/pause")
+    assert client.post(f"/api/campaigns/{a}/resume").status_code == 200
 
 
 def test_scheduler_respects_interval_hours_and_daily_limits(client, agent, clock, dispatcher):
