@@ -15,23 +15,26 @@ from tests.fakes import FakeDevice, node, screen
 from tests.test_workflow import create
 
 
-def card_desc(title: str, channel: str = "Baker", views: str = "12K views") -> str:
-    return f"{title} - 10 minutes, 2 seconds - Go to channel {channel} - {views} - 2 weeks ago - play video"
+def card_desc(title: str, channel: str = "Baker", views: str = "12K views",
+              length: str = "10 minutes, 2 seconds") -> str:
+    return f"{title} - {length} - Go to channel {channel} - {views} - 2 weeks ago - play video"
 
 
 class SuggestDevice(FakeDevice):
     """A watch page per video: the player on top and that video's suggestions
     under it. Tapping a suggestion opens its page."""
 
-    def __init__(self, graph: dict[str, list[str]]) -> None:
+    def __init__(self, graph: dict[str, list[str]], lengths: dict[str, str] | None = None) -> None:
         super().__init__()
         self.graph = graph
+        self.lengths = lengths or {}
         self.on = "seed"
 
     def _page(self) -> str:
         return screen(
             node(desc="Video player", clickable=True, bounds=(0, 0, 1080, 600)),
-            *[node(desc=card_desc(t), clickable=True, bounds=(0, 700 + i * 300, 1080, 980 + i * 300))
+            *[node(desc=card_desc(t, length=self.lengths.get(t, "10 minutes, 2 seconds")), clickable=True,
+                   bounds=(0, 700 + i * 300, 1080, 980 + i * 300))
               for i, t in enumerate(self.graph.get(self.on, []))],
         )
 
@@ -343,3 +346,28 @@ def test_a_card_read_deep_in_the_list_can_still_be_tapped():
     titles = [f"Bake number {i}" for i in range(SUGGESTION_PAGES + 1)]
     dev = ScrollingList(titles)
     assert tap_suggestion(dev, titles[-1], WatchResult(), sleep=lambda s: None, pages=SUGGESTION_PAGES + 2)
+
+
+def test_a_suggestion_longer_than_the_watch_limit_is_played_up_to_the_limit(client, agent, fakes, dispatcher):
+    """Seen on a real phone: in this niche most suggestions are full movies over
+    the 40-minute limit, all were dropped, and the run found 'no new suggestions'."""
+    dispatcher.run_sessions_inline = False
+    cid = quota_used_campaign(client, suggestions_when_quota_out=True, watch_full_video=True,
+                              max_video_minutes_to_watch=40)
+    agent.device = SuggestDevice(GRAPH, lengths={"Sourdough starter day 1": "1 hour, 10 minutes, 5 seconds"})
+    agent.run_session(cid)
+    rows = suggested_rows(cid)
+    assert rows and rows[0].title == "Sourdough starter day 1" and rows[0].duration_seconds == 4205
+    with session_factory()() as db:
+        watched = [a.message for a in db.scalars(select(ActivityLog).where(ActivityLog.event == "watched"))]
+    assert "~2400s" in watched[0], watched  # the first 40 minutes
+
+
+def test_an_empty_suggestions_page_says_why(client, agent, fakes, dispatcher):
+    dispatcher.run_sessions_inline = False
+    cid = quota_used_campaign(client, suggestions_when_quota_out=True)
+    agent.device = SuggestDevice({"seed": ["How to start sourdough baking at home"]})  # only the sample
+    agent.run_session(cid)
+    with session_factory()() as db:
+        notes = [a.message for a in db.scalars(select(ActivityLog).where(ActivityLog.event == "suggestions"))]
+    assert any("1 read, all already seen" in n for n in notes), notes

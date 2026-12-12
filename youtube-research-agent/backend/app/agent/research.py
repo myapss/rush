@@ -852,7 +852,6 @@ class ResearchAgent:
             known |= {normalize_title(t or "") for t in db.scalars(
                 select(SampleVideo.title).where(SampleVideo.campaign_id == campaign_id))}
             threshold = settings.min_relevance_to_analyse
-            max_watch = settings.max_video_minutes_to_watch * 60
             activity.record(db, "suggestions", f"YouTube quota budget used up: following YouTube's suggestions "
                             f"on the phone, starting under '{current}'", campaign_id=campaign_id,
                             session_id=session_id)
@@ -895,11 +894,15 @@ class ResearchAgent:
                     self._check_running(db, campaign)
                     if settings.device_navigation_enabled:
                         wait_out_ads(device, nav, self.sleep, ads=ads)  # e.g. an ad after the last video
-                    cards = [c for c in read_suggestions(device, nav, self.sleep, pages=SUGGESTION_PAGES)
-                             if normalize_title(c.title) not in known and (c.duration_seconds or 0) <= max_watch]
+                    # Long videos stay in: with no YouTube data for a suggestion, playing
+                    # part of it (up to the watch limit) is the only evidence there is.
+                    read = read_suggestions(device, nav, self.sleep, pages=SUGGESTION_PAGES)
+                    cards = [c for c in read if normalize_title(c.title) not in known]
                     if not cards:
-                        note = f"No new suggestions under '{current}' to follow" + (
-                            f" ({'; '.join(nav.notes[-2:])})" if nav.notes else "")
+                        why = (f"{len(read)} read, all already seen" if read
+                               else "no video cards could be read under the player")
+                        note = f"No new suggestions under '{current}' to follow ({why})" + (
+                            f"; {'; '.join(nav.notes[-2:])}" if nav.notes else "")
                         if next_start(note):
                             continue
                         break
