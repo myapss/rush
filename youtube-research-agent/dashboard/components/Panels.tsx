@@ -244,6 +244,9 @@ function YouTubeAccountCard({ account, onChange }: { account: YouTubeAccount | n
   );
 }
 
+// Same limit as the server's (MAX_COMMENT_CHARS in youtube_routes.py).
+const MAX_COMMENT_CHARS = 2000;
+
 function DraftItem({
   draft,
   account,
@@ -257,19 +260,28 @@ function DraftItem({
   const [err, setErr] = useState<string | null>(draft.post_error);
   const [copied, setCopied] = useState(false);
   const [posting, setPosting] = useState(false);
-  const canPost = !!account?.connected && text.trim().length > 0;
+  const editable = draft.status === "pending" || draft.status === "approved";
+  const edited = text.trim() !== draft.text.trim();
+  const tooLong = text.trim().length > MAX_COMMENT_CHARS;
+  const canPost = !!account?.connected && text.trim().length > 0 && !tooLong;
   const post = async () => {
     const ok = confirm(
-      `Post this comment publicly on YouTube as "${account?.channel_title}"?\n\n${text.trim()}\n\nVideo: ${draft.video_title}`,
+      `Post this ${edited ? "edited " : ""}comment publicly on YouTube as "${account?.channel_title}"?\n\n${text.trim()}\n\nVideo: ${draft.video_title}`,
     );
     if (!ok) return;
     setPosting(true);
     setErr(null);
+    let saved = false;
     try {
+      // Save the edit first, so it is kept even if posting fails.
+      if (edited) {
+        await api(`/drafts/${draft.id}`, { method: "PATCH", body: { text } });
+        saved = true;
+      }
       await api(`/drafts/${draft.id}/post`, { method: "POST", body: { text } });
       onDone();
     } catch (e) {
-      setErr((e as Error).message);
+      setErr((e as Error).message + (saved ? " (your edit was saved)" : ""));
     } finally {
       setPosting(false);
     }
@@ -291,8 +303,13 @@ function DraftItem({
         </a>{" "}
         · {when(draft.created_at)}
       </div>
-      {draft.status === "pending" ? (
-        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} aria-label="Draft text" />
+      {editable ? (
+        <>
+          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} aria-label="Draft text" />
+          <span className={tooLong ? "small error-text" : "small muted"}>
+            {text.trim().length}/{MAX_COMMENT_CHARS} characters{edited ? " · edited" : ""}
+          </span>
+        </>
       ) : (
         <blockquote>{draft.text}</blockquote>
       )}
@@ -305,7 +322,7 @@ function DraftItem({
             disabled={!canPost || posting}
             title={account?.connected ? "Post this comment on YouTube" : "Connect your YouTube channel first"}
           >
-            {posting ? "Posting…" : "Approve & post"}
+            {posting ? "Posting…" : edited ? "Save edit & post" : "Approve & post"}
           </button>
         )}
         {draft.status === "posted" && (
@@ -321,7 +338,7 @@ function DraftItem({
             <button className="secondary" onClick={() => review("approve")}>
               Approve only
             </button>
-            <button className="secondary" onClick={() => review("save")} disabled={text === draft.text}>
+            <button className="secondary" onClick={() => review("save")} disabled={!edited}>
               Save edit
             </button>
             <button className="danger" onClick={() => review("reject")}>
@@ -330,10 +347,15 @@ function DraftItem({
           </>
         )}
         {draft.status === "approved" && (
+          <button className="secondary" onClick={() => review("save")} disabled={!edited}>
+            Save edit
+          </button>
+        )}
+        {draft.status === "approved" && (
           <button
             className="secondary"
             onClick={async () => {
-              await navigator.clipboard.writeText(draft.text);
+              await navigator.clipboard.writeText(text.trim());
               setCopied(true);
             }}
           >
