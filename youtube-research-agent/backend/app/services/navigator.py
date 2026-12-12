@@ -823,7 +823,7 @@ SAFE_TAP_BOTTOM = 0.8  # never tap a card whose middle is lower than this share 
 
 
 def tap_suggestion(device: DeviceController, title: str, result: WatchResult, sleep=time.sleep,
-                   pages: int = 3, reader=None) -> bool:
+                   pages: int = 3, reader=None, ads: AdPolicy | None = None) -> bool:
     """Scroll to the suggested video titled `title` and tap it. The tap is
     checked: if the list moved and another video was opened, go back and
     report False."""
@@ -867,8 +867,15 @@ def tap_suggestion(device: DeviceController, title: str, result: WatchResult, sl
                     if _player_bottom(after) == 0:
                         result.notes.append(f"suggestion: tapped {title[:60]!r} but no video page opened")
                         return False
-                    # The old page has a player too: check the length now playing.
+                    # The old page has a player too: check the length now playing,
+                    # once any ad that plays first is over.
                     playing = _playing_length(after)
+                    for _ in range(4):
+                        if not (match.duration_seconds and playing) or abs(playing - match.duration_seconds) <= 3:
+                            break
+                        wait_out_ads(device, result, sleep, ads=ads, max_wait_s=90)
+                        sleep(5)
+                        playing = _playing_length(device.ui_elements())
                     if match.duration_seconds and playing and abs(playing - match.duration_seconds) > 3:
                         result.notes.append(f"suggestion: tapped {title[:60]!r} but a {playing}s video is playing, "
                                             f"not {match.duration_seconds}s")

@@ -939,7 +939,7 @@ class ResearchAgent:
                         break
                     known.add(normalize_title(card.title))
                     if not tap_suggestion(device, card.title, nav, self.sleep, pages=SUGGESTION_PAGES + 2,
-                                           reader=self.brain.read_suggestion_cards):
+                                           reader=self.brain.read_suggestion_cards, ads=ads):
                         missed_taps += 1
                         if not on_watch_page(device):
                             activity.record(db, "suggestions", f"The phone left the video page ({nav.notes[-1:]}); "

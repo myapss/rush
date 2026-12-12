@@ -460,3 +460,25 @@ def test_a_cut_off_title_read_again_whole_is_one_card():
     cards = read_suggestions(device, WatchResult(), sleep=lambda s: None, pages=1, reader=lambda jpeg: next(pages))
     assert [(c.title, c.channel, c.page) for c in cards] == [
         ("The Popular Boy Chose the Quiet Girl… His Ex Went CRAZY!", "Shadavia", 1)]
+
+
+def test_an_ad_before_the_tapped_suggestion_is_not_mistaken_for_another_video():
+    """Seen on a real phone: right after the tap a 10 s ad played, and its length
+    was taken for the video's."""
+    from app.services.navigator import tap_suggestion
+
+    class AdFirst(TextlessSuggestDevice):
+        ad_reads = 0
+
+        def _page(self):
+            page = super()._page()
+            if self.on != "seed" and self.ad_reads < 2:
+                self.ad_reads += 1
+                return page.replace("0 minutes 3 seconds of 10 minutes 2 seconds", "0 minutes 1 seconds of 10 seconds")
+            return page
+
+    device = AdFirst(GRAPH)
+    result = WatchResult()
+    reader = lambda jpeg: device.screen_cards()  # noqa: E731
+    assert tap_suggestion(device, "Sourdough starter day 1", result, sleep=lambda s: None, reader=reader), result.notes
+    assert device.on == "Sourdough starter day 1" and "press_back" not in device.log
