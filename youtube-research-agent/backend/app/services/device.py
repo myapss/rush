@@ -97,6 +97,8 @@ class DeviceController(Protocol):
 
     def tap(self, x: int, y: int) -> UiElement: ...
 
+    def tap_seen(self, x: int, y: int) -> UiElement: ...
+
     def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 400) -> None: ...
 
     def press_back(self) -> None: ...
@@ -176,11 +178,19 @@ class GuardedController:
 
     def tap(self, x: int, y: int) -> UiElement:
         """Tap (x, y) only if the element there is not an engagement control."""
+        return self._guarded_tap(x, y, self.guard.check_tap)
+
+    def tap_seen(self, x: int, y: int) -> UiElement:
+        """Tap a suggested video's title found on a screenshot, where the
+        layout exposes no tappable element (see check_screenshot_tap)."""
+        return self._guarded_tap(x, y, self.guard.check_screenshot_tap)
+
+    def _guarded_tap(self, x: int, y: int, check) -> UiElement:
         try:
             elements = self.ui_elements()
         except DeviceError as exc:
             raise EngagementBlocked(f"UI hierarchy unavailable, tap refused: {exc}") from exc
-        target = self.guard.check_tap(elements, x, y)
+        target = check(elements, x, y)
         if self._last_tap is not None:
             wait = MIN_TAP_INTERVAL_S - (self._clock() - self._last_tap)
             if wait > 0:

@@ -669,6 +669,10 @@ class SuggestionCard:
     duration_seconds: int | None = None
     views: int | None = None
     age: str | None = None
+    # Set when the card was read from a screenshot: the scroll page it was on
+    # and the height of its title on screen.
+    page: int | None = None
+    y: int | None = None
 
 
 def _views(text: str) -> int | None:
@@ -706,11 +710,47 @@ def _player_bottom(elements: list[UiElement]) -> int:
     return player.bounds[3] if player else 0
 
 
+PLAYING_LENGTH = re.compile(r"\bof ((?:\d+ (?:hours?|minutes?|seconds?),? ?)+)$", re.IGNORECASE)
+
+
+def _playing_length(elements: list[UiElement]) -> int | None:
+    """Length of the video in the player, from the seek bar's description
+    ("0 minutes 21 seconds of 23 minutes 6 seconds")."""
+    mult = {"hour": 3600, "minute": 60, "second": 1}
+    for e in elements:
+        m = PLAYING_LENGTH.search((e.desc or "").strip()) if "SeekBar" in e.class_name else None
+        if m:
+            return sum(int(n) * mult[u.lower()] for n, u in DURATION_UNIT.findall(m.group(1))) or None
+    return None
+
+
+def _same_title(seen_on_screen: str, wanted: str) -> bool:
+    """Titles read from a screenshot can be cut off ('...') or vary slightly."""
+    a = normalize_title(seen_on_screen.rstrip(".… "))
+    b = normalize_title(wanted.rstrip(".… "))
+    if not a or not b:
+        return False
+    return a == b or (min(len(a), len(b)) >= 15 and (a.startswith(b) or b.startswith(a)))
+
+
+def _read_screen(device: DeviceController, reader, result: WatchResult) -> list | None:
+    try:
+        return list(reader(to_jpeg(device.screenshot())))
+    except NAV_ERRORS:
+        raise
+    except Exception as exc:  # Claude unavailable, refusal, ...: keep the run going
+        result.notes.append(f"suggestions: could not read the screen ({exc})")
+        return None
+
+
 def read_suggestions(device: DeviceController, result: WatchResult, sleep=time.sleep,
-                     pages: int = 2, max_cards: int = 12) -> list[SuggestionCard]:
+                     pages: int = 2, max_cards: int = 12, reader=None) -> list[SuggestionCard]:
     """Read the video cards YouTube suggests under the player on the current
     watch page, scrolling the list a little, then scroll back to the top so
-    the page is as it was. Nothing is tapped."""
+    the page is as it was. Nothing is tapped.
+
+    `reader` (screenshot JPEG -> cards with title, channel, duration_seconds,
+    views, age and y_fraction) is used on a page whose cards expose no text."""
     cards: list[SuggestionCard] = []
     seen: set[str] = set()
     swipes = 0
@@ -720,6 +760,7 @@ def read_suggestions(device: DeviceController, result: WatchResult, sleep=time.s
             elements = device.ui_elements()
             width, height = _screen(elements)
             top = _player_bottom(elements)
+            found = 0
             for el in elements:
                 if el.bounds[1] < top:
                     continue
@@ -728,6 +769,28 @@ def read_suggestions(device: DeviceController, result: WatchResult, sleep=time.s
                     continue
                 seen.add(normalize_title(card.title))
                 cards.append(card)
+                found += 1
+            if not found and reader is not None and top > 0:
+                shot = _read_screen(device, reader, result)
+                if shot is None:
+                    reader = None  # do not retry on every page
+                for sc in shot or []:
+                    title = (sc.title or "").strip()
+                    y = int(sc.y_fraction * height)
+                    if len(title) < 3 or y <= top or normalize_title(title) in seen:
+                        continue
+                    same = next((c for c in cards if _same_title(c.title, title)), None)
+                    if same is not None:  # a title cut off at the screen edge, read again whole
+                        if len(title) > len(same.title.rstrip(".… ")):
+                            same.title, same.page, same.y = title, page, y
+                            same.channel = same.channel or sc.channel
+                            same.views, same.age = same.views or sc.views, same.age or sc.age
+                        seen.add(normalize_title(title))
+                        continue
+                    seen.add(normalize_title(title))
+                    cards.append(SuggestionCard(
+                        rank=len(cards) + 1, title=title, channel=sc.channel, duration_seconds=sc.duration_seconds,
+                        views=sc.views, age=sc.age, page=page, y=y))
             if len(cards) >= max_cards or page == pages:
                 break
             # Scroll the list under the player (which stays at the top).
@@ -760,18 +823,21 @@ SAFE_TAP_BOTTOM = 0.8  # never tap a card whose middle is lower than this share 
 
 
 def tap_suggestion(device: DeviceController, title: str, result: WatchResult, sleep=time.sleep,
-                   pages: int = 3) -> bool:
+                   pages: int = 3, reader=None) -> bool:
     """Scroll to the suggested video titled `title` and tap it. The tap is
     checked: if the list moved and another video was opened, go back and
     report False."""
     wanted = normalize_title(title)
     nudges = 0
+    start_length = None
     try:
         scrolls = 0
         while scrolls <= pages:
             elements = device.ui_elements()
             width, height = _screen(elements)
             top = _player_bottom(elements)
+            if start_length is None:
+                start_length = _playing_length(elements)
             card = next((e for e in elements if e.bounds[1] >= top
                          and (c := parse_card(e.desc)) is not None and normalize_title(c.title) == wanted), None)
             if card is not None and card.center[1] <= height * SAFE_TAP_BOTTOM:
@@ -787,6 +853,35 @@ def tap_suggestion(device: DeviceController, title: str, result: WatchResult, sl
                     result.notes.append(f"suggestion: tapped {title[:60]!r} but no video page opened")
                     return False
                 return True
+            if card is None and reader is not None and top > 0:
+                # Cards without text: find this one on a screenshot and tap its title.
+                shot = _read_screen(device, reader, result)
+                if shot is None:
+                    return False
+                match = next((sc for sc in shot if _same_title(sc.title or "", title)), None)
+                y = int(match.y_fraction * height) if match else None
+                if y is not None and top + 40 < y <= height * SAFE_TAP_BOTTOM:
+                    device.tap_seen(int(width * 0.45), y)
+                    sleep(3)
+                    after = device.ui_elements()
+                    if _player_bottom(after) == 0:
+                        result.notes.append(f"suggestion: tapped {title[:60]!r} but no video page opened")
+                        return False
+                    # The old page has a player too: check the length now playing.
+                    playing = _playing_length(after)
+                    if match.duration_seconds and playing and abs(playing - match.duration_seconds) > 3:
+                        result.notes.append(f"suggestion: tapped {title[:60]!r} but a {playing}s video is playing, "
+                                            f"not {match.duration_seconds}s")
+                        if playing != start_length:  # another video opened: leave it
+                            device.press_back()
+                            sleep(2)
+                        return False
+                    return True
+                if y is not None and y > top and nudges < 3:
+                    nudges += 1
+                    device.swipe(width // 2, int(height * 0.7), width // 2, int(height * 0.45), 600)
+                    sleep(2)
+                    continue
             if card is not None and nudges < 3:
                 # Too close to the bottom edge: a tap there can land on the
                 # phone's navigation bar. Bring the card up a little first.

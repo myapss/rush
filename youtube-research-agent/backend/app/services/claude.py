@@ -72,6 +72,22 @@ class VideoDecision(BaseModel):
     comment_rationale: str | None = None
 
 
+class ScreenCard(BaseModel):
+    """A suggested-video card read from a screenshot of the YouTube app."""
+
+    title: str = Field(description="The card's title exactly as shown (it may be cut off with an ellipsis)")
+    channel: str | None = Field(default=None, description="Channel name under the title, if shown")
+    duration_seconds: int | None = Field(default=None, description="Length from the thumbnail's time badge, in seconds")
+    views: int | None = Field(default=None, description="View count as a number (2.3K = 2300), if shown")
+    age: str | None = Field(default=None, description="Upload age as shown, e.g. '4h ago' or '2 weeks ago'")
+    y_fraction: float = Field(description="Vertical position of the middle of the title text, 0 = top of the "
+                                          "image, 1 = bottom")
+
+
+class ScreenCards(BaseModel):
+    cards: list[ScreenCard]
+
+
 T = TypeVar("T", bound=BaseModel)
 
 
@@ -122,6 +138,8 @@ class ResearchBrain(Protocol):
     def analyse_sample(self, video: VideoForReview, niche: str, keywords: list[str]) -> SampleAnalysis: ...
 
     def triage(self, ctx: NicheContext, videos: list[VideoForReview]) -> TriageResult: ...
+
+    def read_suggestion_cards(self, screenshot_jpeg: bytes) -> list[ScreenCard]: ...
 
     def evaluate(
         self,
@@ -317,6 +335,25 @@ class ClaudeResearchBrain:
             },
         ]
         return self._call(content, TriageResult)
+
+    def read_suggestion_cards(self, screenshot_jpeg: bytes) -> list[ScreenCard]:
+        """Read the suggested-video cards from a screenshot of the YouTube app's
+        watch page, for layouts that do not expose the cards' text to the
+        phone's UI reader."""
+        content = [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                         "data": base64.b64encode(screenshot_jpeg).decode()}},
+            {"type": "text", "text": (
+                "This is a screenshot of the YouTube app's watch page on an Android phone, taken by the research "
+                "agent. Not a decision task: just read the screen.\n\n"
+                "List every suggested-video card whose title is readable, top to bottom. Leave out: the video "
+                "playing in the player at the top and its own title, channel and buttons; ads and anything marked "
+                "Sponsored; Shorts; playlists, mixes and channel cards; filter chips; comments. Copy titles exactly "
+                "as shown. For y_fraction, give where the middle of the card's title text sits on the image "
+                "(0 = top edge, 1 = bottom edge). If there are no such cards, return an empty list."
+            )},
+        ]
+        return self._call(content, ScreenCards, max_tokens=4000).cards
 
     def evaluate(
         self,

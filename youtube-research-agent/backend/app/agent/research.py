@@ -896,7 +896,8 @@ class ResearchAgent:
                         wait_out_ads(device, nav, self.sleep, ads=ads)  # e.g. an ad after the last video
                     # Long videos stay in: with no YouTube data for a suggestion, playing
                     # part of it (up to the watch limit) is the only evidence there is.
-                    read = read_suggestions(device, nav, self.sleep, pages=SUGGESTION_PAGES)
+                    read = read_suggestions(device, nav, self.sleep, pages=SUGGESTION_PAGES,
+                                            reader=self.brain.read_suggestion_cards)
                     cards = [c for c in read if normalize_title(c.title) not in known]
                     if not cards:
                         why = (f"{len(read)} read, all already seen" if read
@@ -937,7 +938,8 @@ class ResearchAgent:
                                         campaign_id=campaign_id, session_id=session_id)
                         break
                     known.add(normalize_title(card.title))
-                    if not tap_suggestion(device, card.title, nav, self.sleep, pages=SUGGESTION_PAGES + 2):
+                    if not tap_suggestion(device, card.title, nav, self.sleep, pages=SUGGESTION_PAGES + 2,
+                                           reader=self.brain.read_suggestion_cards):
                         missed_taps += 1
                         if not on_watch_page(device):
                             activity.record(db, "suggestions", f"The phone left the video page ({nav.notes[-1:]}); "

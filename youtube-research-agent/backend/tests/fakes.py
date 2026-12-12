@@ -112,6 +112,14 @@ class FakeBrain:
             search_queries=["sourdough starter tips", "sourdough shaping", "levain schedule"],
         )
 
+    def read_suggestion_cards(self, screenshot_jpeg: bytes) -> list:
+        """Cards 'seen' on the screenshot: set `screen_cards` (a list, or a
+        callable returning one) in a test."""
+        self._tick()
+        self.screens_read = getattr(self, "screens_read", 0) + 1
+        cards = getattr(self, "screen_cards", [])
+        return list(cards() if callable(cards) else cards)
+
     def triage(self, ctx: NicheContext, videos: list[VideoForReview]) -> TriageResult:
         self._tick()
         items = []
@@ -252,6 +260,13 @@ class FakeDevice:
         self.log.append(f"tap {target.label}")
         if self.app_results is not None and "menu_item_1" in target.label:
             self._current = SEARCH_BOX
+        return target
+
+    def tap_seen(self, x: int, y: int):
+        from app.services.ui import parse_ui_dump
+
+        target = self.guard.check_screenshot_tap(parse_ui_dump(self._current), x, y)
+        self.log.append(f"tap_seen {target.label}")
         return target
 
     def swipe(self, x1, y1, x2, y2, duration_ms=400) -> None:

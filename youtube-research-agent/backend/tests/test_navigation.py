@@ -591,3 +591,24 @@ def test_transcript_waits_for_the_ad_to_end(monkeypatch):
     dev = FakeDevice()
     res = navigator.watch_and_capture(dev, "https://www.youtube.com/watch?v=abc", 1200, 3, 1500, sleep=NOSLEEP)
     assert res.transcript == "text" and read_at == [2] and answers == []
+
+
+def test_screenshot_tap_guard():
+    """Where no tappable element is exposed, a tap is allowed only on a spot with
+    no engagement control; where one is exposed, the normal check applies."""
+    from app.services.ui import EngagementBlocked, EngagementGuard, parse_ui_dump
+    from tests.fakes import node, screen
+
+    guard = EngagementGuard()
+    els = parse_ui_dump(screen(node(bounds=(0, 640, 1080, 2340), children=[
+        node(bounds=(0, 700, 1080, 1050)),
+        node(text="Subscribe", bounds=(0, 1100, 400, 1160)),
+        node(desc="like this video", clickable=True, bounds=(500, 1100, 700, 1160)),
+    ])))
+    assert guard.check_screenshot_tap(els, 480, 800)
+    with pytest.raises(EngagementBlocked):
+        guard.check_screenshot_tap(els, 200, 1130)  # plain-text Subscribe
+    with pytest.raises(EngagementBlocked):
+        guard.check_screenshot_tap(els, 600, 1130)  # a real like button
+    with pytest.raises(EngagementBlocked):
+        guard.check_tap(els, 480, 800)  # the normal tap still needs a tappable element

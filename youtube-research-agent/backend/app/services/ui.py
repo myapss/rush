@@ -170,6 +170,23 @@ class EngagementGuard:
                 )
         return target
 
+    def check_screenshot_tap(self, elements: list[UiElement], x: int, y: int) -> UiElement:
+        """A tap on a spot Claude read on a screenshot as a suggested video's title.
+        Some YouTube layouts expose no tappable element there; the tap is then
+        allowed only if nothing at that spot looks like an engagement control.
+        Where a tappable element is exposed, the normal check applies."""
+        if clickable_target(elements, x, y) is not None:
+            return self.check_tap(elements, x, y)
+        hits = sorted((e for e in elements if e.contains(x, y) and e.area > 0), key=lambda e: e.area)
+        if not hits:
+            raise EngagementBlocked(f"Nothing on screen at ({x},{y}); tap refused")
+        # Everything under the finger, and whatever the smallest element there holds.
+        for node in [*hits, *hits[0].walk()]:
+            if ENGAGEMENT_PATTERNS.search(node.label):
+                raise EngagementBlocked(
+                    f"Tap at ({x},{y}) refused: an engagement control is there ({node.label[:80]!r})")
+        return hits[0]
+
     def check_text_input(self, elements: list[UiElement]) -> UiElement:
         """Typing is allowed only into the focused YouTube search box. A comment
         box, reply box or any other field is refused."""

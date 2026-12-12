@@ -371,3 +371,92 @@ def test_an_empty_suggestions_page_says_why(client, agent, fakes, dispatcher):
     with session_factory()() as db:
         notes = [a.message for a in db.scalars(select(ActivityLog).where(ActivityLog.event == "suggestions"))]
     assert any("1 read, all already seen" in n for n in notes), notes
+
+
+class TextlessSuggestDevice(SuggestDevice):
+    """The newer watch-page layout seen on a real phone: the suggested-video cards
+    expose no text and are not even marked tappable, so they can only be read
+    from a screenshot and tapped where Claude saw them."""
+
+    HEIGHT = 2340
+
+    def _boxes(self):
+        return [(t, 700 + i * 400, 1050 + i * 400) for i, t in enumerate(self.graph.get(self.on, []))]
+
+    def _page(self) -> str:
+        length = self.lengths.get(self.on, "10 minutes, 2 seconds").replace(",", "")
+        return screen(
+            node(desc="Video player", clickable=True, bounds=(0, 0, 1080, 600)),
+            node(desc=f"0 minutes 3 seconds of {length}", cls="android.widget.SeekBar", clickable=True,
+                 bounds=(0, 560, 1080, 640)),
+            node(clickable=True, bounds=(0, 645, 1080, 695)),  # the title block (opens the description)
+            node(bounds=(0, 640, 1080, self.HEIGHT), children=[  # the list under the player
+                *[node(bounds=(0, top, 1080, bottom)) for _, top, bottom in self._boxes()],
+                *self.extra,
+            ]),
+        )
+
+    def screen_cards(self):
+        """What Claude reads on the screenshot of the current page."""
+        return [SimpleNamespace(title=t, channel="Baker", duration_seconds=602, views=12_000, age="2 weeks ago",
+                                y_fraction=(top + 80) / self.HEIGHT) for t, top, _ in self._boxes()]
+
+    extra: list = []
+
+    def tap_seen(self, x: int, y: int):
+        target = FakeDevice.tap_seen(self, x, y)
+        hit = next((t for t, top, bottom in self._boxes() if top <= y <= bottom), None)
+        if hit is not None:
+            self.card_taps = getattr(self, "card_taps", []) + [hit]
+            self.on = hit
+        return target
+
+
+def test_suggestions_are_read_from_a_screenshot_when_cards_have_no_text(client, agent, fakes, dispatcher):
+    dispatcher.run_sessions_inline = False
+    cid = quota_used_campaign(client, suggestions_when_quota_out=True)
+    device = TextlessSuggestDevice(GRAPH)
+    agent.device = device
+    fakes["brain"].screen_cards = device.screen_cards
+    agent.run_session(cid)
+    assert [r.title for r in suggested_rows(cid)] == ["Sourdough starter day 1", "Shaping a batard"]
+    assert fakes["brain"].screens_read >= 2
+    assert device.card_taps == ["Sourdough starter day 1", "Shaping a batard"]  # never the gossip cards
+
+
+def test_a_screenshot_tap_that_opens_another_video_is_caught():
+    """The old page has a player too: the length now playing must match the card."""
+    from app.services.navigator import tap_suggestion
+
+    device = TextlessSuggestDevice(GRAPH, lengths={"Sourdough starter day 1": "1 hours 5 minutes 0 seconds"})
+    result = WatchResult()
+    reader = lambda jpeg: device.screen_cards()  # noqa: E731  (cards say 602 s; 3,900 s plays)
+    assert not tap_suggestion(device, "Sourdough starter day 1", result, sleep=lambda s: None, reader=reader)
+    assert "is playing" in result.notes[-1]
+
+
+def test_a_screenshot_tap_never_lands_on_an_engagement_control():
+    from app.services.navigator import tap_suggestion
+
+    device = TextlessSuggestDevice(GRAPH)
+    device.extra = [node(text="Subscribe", bounds=(0, 760, 1080, 840))]  # on the first card's title line
+    result = WatchResult()
+    reader = lambda jpeg: device.screen_cards()  # noqa: E731
+    assert not tap_suggestion(device, "Sourdough starter day 1", result, sleep=lambda s: None, reader=reader)
+    assert not getattr(device, "card_taps", [])
+    assert "engagement control" in result.notes[-1]
+
+
+def test_a_cut_off_title_read_again_whole_is_one_card():
+    from app.services.navigator import read_suggestions
+
+    device = TextlessSuggestDevice(GRAPH)
+    pages = iter([
+        [SimpleNamespace(title="The Popular Boy Chose the Quiet", channel=None, duration_seconds=764, views=None,
+                         age=None, y_fraction=0.98)],
+        [SimpleNamespace(title="The Popular Boy Chose the Quiet Girl… His Ex Went CRAZY!", channel="Shadavia",
+                         duration_seconds=764, views=11000, age="20h ago", y_fraction=0.6)],
+    ])
+    cards = read_suggestions(device, WatchResult(), sleep=lambda s: None, pages=1, reader=lambda jpeg: next(pages))
+    assert [(c.title, c.channel, c.page) for c in cards] == [
+        ("The Popular Boy Chose the Quiet Girl… His Ex Went CRAZY!", "Shadavia", 1)]
