@@ -710,8 +710,8 @@ export function SettingsFields({
           checked={form.nexlev_discovery}
           onChange={(e) => setForm({ ...form, nexlev_discovery: e.target.checked })}
         />
-        Also find videos with NexLev (its YouTube search and viral outliers; no YouTube quota; needs the
-        NexLev key on the worker)
+        Also find videos with NexLev: its live YouTube search, and the breakout videos of channels already saved
+        (no YouTube quota; needs NEXLEV_API_KEY on the worker and NexLev Pro)
       </label>
       <label className="check">
         <input

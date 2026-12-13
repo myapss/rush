@@ -8,27 +8,26 @@ from sqlalchemy import select
 
 from app.db import session_factory
 from app.models import ActivityLog, DiscoveredVideo
-from app.services.nexlev import (
-    NexLevError, NexLevMCP, NexLevPlanError, parse_clock, videos_from_outliers, videos_from_search,
-)
+from app.services.nexlev import NexLevAPI, NexLevError, NexLevQuotaError, parse_clock, videos_from_outliers, videos_from_search
 from app.services.youtube import VideoInfo
 from tests.test_suggestions import quota_used_campaign
 
-# Shapes as NexLev returned them in a real call.
-SEARCH = {"query": "q", "results": [
+# Shapes from the NexLev API reference (docs.nexlev.io/docs/api/youtube-search, .../channel-content).
+SEARCH = {"query": "q", "continuation": None, "resultCount": 3, "source": "primary", "results": [
     {"type": "video", "videoId": "4embgTAi0eA", "title": "Rich Girls Humiliated Her at Graduation", "channelTitle":
      "QueenDrama-us", "channelId": "UC8Lz38Ler1Q1-8mBlMYMPjg", "description": "d", "viewCount": "292349",
-     "publishedTime": "2w ago", "duration": "56:07", "isLive": False},
+     "publishedTime": "2w ago", "duration": "56:07", "isLive": False,
+     "thumbnail": [{"url": "https://i.ytimg.com/vi/4embgTAi0eA/hq720.jpg", "width": 720, "height": 404}]},
     {"type": "video", "videoId": "zNM0eQ4g31s", "title": "[FULL] Rich Students Targeted a Scholarship Girl",
-     "channelTitle": "Hot Drama11", "channelId": "N/A", "viewCount": "993", "duration": "1:38:06", "isLive": False},
-    {"type": "channel", "videoId": "", "title": "A channel"},
+     "channelTitle": "Hot Drama11", "channelId": "UC8QVXfjZG8d8JpmMwEkwSCQ", "viewCount": "993", "duration": "1:38:06",
+     "isLive": False},
+    {"type": "channel", "channelId": "UCx", "title": "A channel"},
 ]}
-OUTLIERS = {"videos": [
-    {"videoId": "mgMagdeRQ8Q", "videoTitle": "Billionaire Bet Her Friends the Janitor Would Steal Her Wallet",
-     "channelTitle": "Pearl Stories", "ytChannelId": "UC5UWss8c9xKDpZBu2FtUsYA", "videoLengthSeconds": 2868,
-     "videoViews": 255233, "outlierScore": 66.29, "channelSubCount": 10300, "language": "english",
-     "videoPublishedAt": "2026-10-03T03:00:05.000Z", "videoThumbnail": "https://i.ytimg.com/vi/mgMagdeRQ8Q/hq720.jpg"},
-]}
+OUTLIERS = {"channelId": "UC5UWss8c9xKDpZBu2FtUsYA", "channelInfo": {"title": "Pearl Stories", "avgViews": 38563},
+            "outliers": [{"type": "video", "videoId": "mgMagdeRQ8Q", "title": "Billionaire Bet Her Friends the Janitor",
+                          "description": "A story", "viewCount": "255,233 views", "publishedAt": "2026-10-03T00:00:00Z",
+                          "lengthText": "47:48", "outlierScore": "6.6x"}],
+            "totalOutliers": 1, "msg": "Success"}
 
 
 def test_parsing():
@@ -36,53 +35,40 @@ def test_parsing():
     s = videos_from_search(SEARCH)
     assert [(v.video_id, v.duration_seconds, v.view_count) for v in s] == [
         ("4embgTAi0eA", 3367, 292349), ("zNM0eQ4g31s", 5886, 993)]
-    assert s[1].channel_id is None
+    assert s[0].thumbnail_url.endswith("hq720.jpg")
     o = videos_from_outliers(OUTLIERS)[0]
-    assert (o.video_id, o.duration_seconds, o.language) == ("mgMagdeRQ8Q", 2868, "en")
-    assert "outlier score 66.29" in o.description
+    assert (o.video_id, o.duration_seconds, o.view_count, o.channel_title) == ("mgMagdeRQ8Q", 2868, 255233, "Pearl Stories")
+    assert o.description.startswith("NexLev outlier: 6.6x")
 
 
-def _server(answer, sse=False, log=None):
+def _api(routes, log=None):
     def handler(request: httpx.Request) -> httpx.Response:
-        msg = json.loads(request.content)
         if log is not None:
-            log.append((msg.get("method"), request.headers.get("authorization"), request.headers.get("mcp-session-id")))
-        if "id" not in msg:
-            return httpx.Response(202)
-        if msg["method"] == "initialize":
-            return httpx.Response(200, json={"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": "2025-06-18"}},
-                                  headers={"Mcp-Session-Id": "abc"})
-        body = {"jsonrpc": "2.0", "id": msg["id"], "result": answer(msg["params"])}
-        if sse:
-            return httpx.Response(200, text=f"event: message\ndata: {json.dumps(body)}\n\n",
-                                  headers={"content-type": "text/event-stream"})
-        return httpx.Response(200, json=body)
-    return httpx.MockTransport(handler)
+            log.append((request.url.path, dict(request.url.params), request.headers.get("authorization")))
+        status, body = routes[request.url.path]
+        return httpx.Response(status, json=body)
+    return NexLevAPI("KEY", "https://prod.dashboard.nexlev.io", transport=httpx.MockTransport(handler))
 
 
-@pytest.mark.parametrize("sse", [False, True])
-def test_client_speaks_mcp(sse):
+def test_client_calls_the_documented_endpoints():
     log = []
-    text = "YouTube search found 2 videos.\n" + json.dumps(SEARCH)
-    client = NexLevMCP("https://nexlev.example/mcp", "KEY", transport=_server(
-        lambda p: {"content": [{"type": "text", "text": text}]}, sse=sse, log=log))
-    videos = client.search("rich school", 10, recent=True)
-    assert [v.video_id for v in videos] == ["4embgTAi0eA", "zNM0eQ4g31s"]
-    assert [m for m, _, _ in log] == ["initialize", "notifications/initialized", "tools/call"]
-    assert all(auth == "Bearer KEY" for _, auth, _ in log)
-    assert log[-1][2] == "abc"  # the session id is sent back
-    client.outliers("rich school drama", 5)  # same session, no second initialize
-    assert [m for m, _, _ in log].count("initialize") == 1
+    api = _api({"/api/external/youtube/search": (200, SEARCH), "/api/external/channels/outliers": (200, OUTLIERS)}, log)
+    assert [v.video_id for v in api.search("rich school", 10, recent=True)] == ["4embgTAi0eA", "zNM0eQ4g31s"]
+    assert log[-1] == ("/api/external/youtube/search",
+                       {"query": "rich school", "type": "video", "sortBy": "views", "uploadDate": "month"}, "Bearer KEY")
+    api.search("rich school", 10, recent=False)
+    assert log[-1][1] == {"query": "rich school", "type": "video", "sortBy": "relevance"}  # camelCase, no unknown params
+    assert [v.video_id for v in api.channel_outliers("UC5UWss8c9xKDpZBu2FtUsYA", 10)] == ["mgMagdeRQ8Q"]
+    assert log[-1][1] == {"id": "UC5UWss8c9xKDpZBu2FtUsYA", "maxVideos": "30", "minOutlierThreshold": "2.0"}
 
 
-def test_plan_and_key_errors():
-    denied = NexLevMCP("https://n/mcp", "K", transport=_server(lambda p: {"isError": True, "content": [
-        {"type": "text", "text": "ACCESS DENIED\n\nThe tool is not available on your current plan (FREE)."}]}))
-    with pytest.raises(NexLevPlanError):
-        denied.outliers("x", 5)
-    bad_key = NexLevMCP("https://n/mcp", "K", transport=httpx.MockTransport(lambda r: httpx.Response(401)))
-    with pytest.raises(NexLevError, match="NEXLEV_API_KEY"):
-        bad_key.search("x", 5, recent=False)
+@pytest.mark.parametrize("status,error,match", [
+    (401, NexLevError, "NEXLEV_API_KEY"), (403, NexLevError, "NexLev Pro"), (429, NexLevQuotaError, "quota"),
+])
+def test_errors(status, error, match):
+    api = _api({"/api/external/youtube/search": (status, {"error": "x"})})
+    with pytest.raises(error, match=match):
+        api.search("x", 5, recent=False)
 
 
 class FakeNexLev:
@@ -99,8 +85,8 @@ class FakeNexLev:
             raise self.fail
         return [self._v("NXSEARCH001", f"{query} full story"), self._v("NXSHORT0001", "Quick clip #shorts", 40)]
 
-    def outliers(self, topic, max_results):
-        self.calls.append(("outliers", topic))
+    def channel_outliers(self, channel_id, max_results):
+        self.calls.append(("outliers", channel_id))
         return [self._v("NXOUTLIER01", "Viral sourdough story")]
 
 
@@ -122,12 +108,28 @@ def test_nexlev_finds_videos_when_the_youtube_quota_is_used_up(client, agent, fa
     units = fakes["youtube"].units_used
     agent.run_session(cid)
     rows = _rows(cid)
-    assert {"NXSEARCH001", "NXOUTLIER01", "NXSHORT0001"} <= set(rows)
+    assert {"NXSEARCH001", "NXSHORT0001"} <= set(rows)
     assert rows["NXSEARCH001"].discovered_via == "nexlev"
     assert "campaign's filters" in (rows["NXSHORT0001"].triage_reason or "")  # filters still apply
-    assert agent.nexlev.calls[0][0] == "outliers"
     assert fakes["youtube"].units_used - units <= 2  # no YouTube searches
-    assert any("NexLev viral outliers" in m for m in _events(cid, "nexlev_search"))
+
+
+def test_nexlev_checks_the_breakout_videos_of_saved_channels(client, agent, fakes, dispatcher):
+    from app.models import Decision
+    dispatcher.run_sessions_inline = False
+    cid = quota_used_campaign(client, nexlev_discovery=True)
+    with session_factory()() as db:
+        from datetime import datetime, timezone
+        db.add(DiscoveredVideo(campaign_id=cid, youtube_video_id="SAVED000001", url="u", title="A saved story",
+                               channel_id="UCsavedchannel0000000001", decision=Decision.SAVE, search_query="q",
+                               discovered_at=datetime.now(timezone.utc)))
+        db.commit()
+    agent.nexlev = FakeNexLev()
+    agent.run_session(cid)
+    assert agent.nexlev.calls[0] == ("outliers", "UCsavedchannel0000000001")
+    assert "NXOUTLIER01" in _rows(cid)
+    agent.run_session(cid)  # the same channel is not asked for again within a week
+    assert [c for c in agent.nexlev.calls if c[0] == "outliers"] == [("outliers", "UCsavedchannel0000000001")]
 
 
 def test_nexlev_is_off_unless_turned_on_and_respects_its_daily_cap(client, agent, fakes, dispatcher):
@@ -136,7 +138,8 @@ def test_nexlev_is_off_unless_turned_on_and_respects_its_daily_cap(client, agent
     agent.nexlev = FakeNexLev()
     agent.run_session(cid)
     assert agent.nexlev.calls == []
-    client.put(f"/api/campaigns/{cid}/settings", json={"nexlev_discovery": True, "daily_nexlev_searches": 1})
+    client.put(f"/api/campaigns/{cid}/settings", json={"nexlev_discovery": True, "daily_nexlev_searches": 1,
+                                                        "queries_per_session": 3})
     agent.run_session(cid)
     agent.run_session(cid)
     assert len(agent.nexlev.calls) == 1
