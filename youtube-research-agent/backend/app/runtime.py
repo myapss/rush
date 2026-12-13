@@ -57,6 +57,8 @@ def build_fallback_device(address: str | None, on_switch=None, phone_id: str | N
     return FallbackDeviceController(build_device(address) if use_adb else None, rest, on_switch=on_switch)
 
 
+from app.services.nexlev import NexLevMCP  # noqa: E402
+
 def build_agent(device_address: str | None = None, static_device: bool = True, device=None):
     """static_device=False: use only device_address (DeviceFarm power mode),
     never the fixed DEVICE_ADB_ADDRESS, whose port changes between boots."""
@@ -70,6 +72,7 @@ def build_agent(device_address: str | None = None, static_device: bool = True, d
         device=_publishing(device if device is not None else (
             build_device(device_address) if (device_address or static_device) else None)),
         transcript_provider=s.transcript_provider,
+        nexlev=NexLevMCP(s.nexlev_mcp_url, s.nexlev_api_key) if s.nexlev_mcp_url and s.nexlev_api_key else None,
     )
 
 

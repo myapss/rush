@@ -124,7 +124,7 @@ export function VideosPanel({ campaignId, tick }: { campaignId: number; tick: nu
                   <Lists a={[["Key topics", a.key_topics], ["Discussion points", a.discussion_points], ["Insights", a.insights]]} />
                   {a.watch_notes && <p className="small muted">Playback notes ({a.frames_analysed} frames): {a.watch_notes}</p>}
                   <p className="small muted">
-                    {v.discovered_via === "app" ? "Found in the YouTube app" : "Found"} via “{v.search_query}”
+                    {v.discovered_via === "app" ? "Found in the YouTube app" : v.discovered_via === "nexlev" ? "Found with NexLev" : "Found"} via “{v.search_query}”
                     {v.app_search_rank ? ` · #${v.app_search_rank} in YouTube app search` : ""} · discovered{" "}
                     {when(v.discovered_at)}
                   </p>
@@ -539,6 +539,7 @@ const NUMBER_FIELDS: [NumKey, string][] = [
   ["daily_app_lookup_limit", "Daily lookups of videos seen only in the app (≈101 quota units each)"],
   ["ad_skip_after_seconds", "Wait before skipping an ad (seconds after Skip appears, 0-60)"],
   ["ads_watched_in_full_per_10", "Ads played to the end, out of every 10 (0-10)"],
+  ["daily_nexlev_searches", "Daily NexLev searches (no YouTube quota)"],
 ];
 
 export function SettingsPanel({
@@ -702,6 +703,15 @@ export function SettingsFields({
           onChange={(e) => setForm({ ...form, english_only: e.target.checked })}
         />
         English videos only (YouTube&apos;s language for the video, or the title when YouTube gives none)
+      </label>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={form.nexlev_discovery}
+          onChange={(e) => setForm({ ...form, nexlev_discovery: e.target.checked })}
+        />
+        Also find videos with NexLev (its YouTube search and viral outliers; no YouTube quota; needs the
+        NexLev key on the worker)
       </label>
       <label className="check">
         <input

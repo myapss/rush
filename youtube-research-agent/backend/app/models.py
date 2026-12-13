@@ -207,6 +207,8 @@ class AgentSettings(Base):
     suggestions_when_quota_out: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     skip_shorts: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     english_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    nexlev_discovery: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    daily_nexlev_searches: Mapped[int] = mapped_column(Integer, default=20, server_default="20")
     # DeviceFarm phone for this campaign's runs; None = any free phone
     phone_id: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

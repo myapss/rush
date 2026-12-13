@@ -79,6 +79,8 @@ class SettingsIn(BaseModel):
     suggestions_when_quota_out: bool | None = None
     skip_shorts: bool | None = None
     english_only: bool | None = None
+    nexlev_discovery: bool | None = None
+    daily_nexlev_searches: int | None = Field(default=None, ge=0, le=200)
     # "" = any free phone
     phone_id: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9-]*$")
 
@@ -137,6 +139,8 @@ class SettingsOut(ORM):
     suggestions_when_quota_out: bool = False
     skip_shorts: bool = False
     english_only: bool = False
+    nexlev_discovery: bool = False
+    daily_nexlev_searches: int = 20
 
 
 class CampaignOut(ORM):

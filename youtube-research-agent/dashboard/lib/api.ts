@@ -59,6 +59,8 @@ export interface AgentSettings {
   suggestions_when_quota_out: boolean;
   skip_shorts: boolean;
   english_only: boolean;
+  nexlev_discovery: boolean;
+  daily_nexlev_searches: number;
   /** DeviceFarm phone for this campaign; null/"" = any free phone */
   phone_id: string | null;
 }
@@ -142,7 +144,7 @@ export interface Video {
   comment_count: number | null;
   search_query: string | null;
   app_search_rank: number | null;
-  discovered_via: "api" | "app";
+  discovered_via: "api" | "app" | "suggested" | "nexlev";
   relevance_score: number | null;
   triage_reason: string | null;
   status: string;

@@ -10,11 +10,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from urllib.parse import quote_plus
 
+import httpx
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.agent import activity
 from app.agent.filters import skip_reason
+from app.services.nexlev import NexLevError, NexLevPlanError, NexLevSource
 from app.agent.schedule import can_discover, daily_usage, local_day_bounds
 from app.models import (
     ActivityLog,
@@ -160,6 +162,7 @@ class ResearchAgent:
         brain: ResearchBrain,
         device: DeviceController | None,
         transcript_provider: str = "none",
+        nexlev: NexLevSource | None = None,
         now: Callable[[], datetime] = utcnow,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -168,6 +171,7 @@ class ResearchAgent:
         self.brain = brain
         self.device = device
         self.transcript_provider = transcript_provider
+        self.nexlev = nexlev
         self.now = now
         self.sleep = sleep
         # Per session: whether the YouTube quota budget ran out (suggestions
@@ -273,6 +277,7 @@ class ResearchAgent:
         try:
             self._ensure_sample(campaign_id)
             self._discover(campaign_id, session_id, stats)
+            self._discover_nexlev(campaign_id, session_id, stats)
             self._triage(campaign_id, session_id, stats)
             self._analyse(campaign_id, session_id, stats)
             if self._quota_out:
@@ -460,6 +465,68 @@ class ResearchAgent:
                     stats.discovered += app_added
             # Quota left over: identify videos found earlier through suggestions.
             self._identify_suggested(db, campaign_id, session_id, lookups_left, can_spend)
+
+    def _discover_nexlev(self, campaign_id: int, session_id: int, stats: SessionStats) -> None:
+        """Find videos through NexLev: its live YouTube search for the campaign's
+        queries, and its viral outliers for the niche. No YouTube quota is used."""
+        if self.nexlev is None:
+            return
+        with self.sm() as db:
+            campaign = db.get(Campaign, campaign_id)
+            assert campaign is not None
+            settings = campaign.settings
+            if not settings.nexlev_discovery:
+                return
+            usage = daily_usage(db, campaign_id, settings, self.now())
+            remaining = settings.daily_discovery_limit - usage.discovered
+            start, end = local_day_bounds(settings, self.now())
+            used = db.scalar(select(func.count(ActivityLog.id)).join(
+                ResearchSession, ResearchSession.id == ActivityLog.session_id).where(
+                ActivityLog.campaign_id == campaign_id, ActivityLog.event.in_(("nexlev_search", "nexlev_error")),
+                ResearchSession.started_at >= start, ResearchSession.started_at < end)) or 0
+            searches_left = settings.daily_nexlev_searches - used
+            if remaining <= 0 or searches_left <= 0:
+                return
+            queries = campaign.search_queries or []
+            n = min(settings.queries_per_session, len(queries))
+            first = (session_id * max(n, 1)) % len(queries) if queries else 0
+            plan: list[tuple[str, str]] = [("outliers", campaign.niche)]
+            plan += [("search", queries[(first + i) % len(queries)]) for i in range(n)]
+            sample_ids = set(db.scalars(select(SampleVideo.youtube_video_id).where(SampleVideo.campaign_id == campaign_id)))
+            for i, (kind, text) in enumerate(plan[:searches_left]):
+                self._check_running(db, campaign)
+                if remaining <= 0:
+                    break
+                try:
+                    infos = (self.nexlev.outliers(text, settings.results_per_query) if kind == "outliers"
+                             else self.nexlev.search(text, settings.results_per_query, recent=i % 2 == 0))
+                except NexLevPlanError as exc:
+                    activity.record(db, "nexlev_error", f"NexLev {kind} is not on this NexLev plan: {exc}",
+                                    campaign_id=campaign_id, session_id=session_id, level="warning")
+                    db.commit()
+                    continue
+                except (NexLevError, httpx.HTTPError) as exc:
+                    activity.record(db, "nexlev_error", f"NexLev unavailable, continuing without it: {exc}",
+                                    campaign_id=campaign_id, session_id=session_id, level="warning")
+                    db.commit()
+                    return
+                ids = [v.video_id for v in infos]
+                known = set(db.scalars(select(DiscoveredVideo.youtube_video_id).where(
+                    DiscoveredVideo.campaign_id == campaign_id, DiscoveredVideo.youtube_video_id.in_(ids)))) if ids else set()
+                added = 0
+                for info in infos:
+                    if info.video_id in known or info.video_id in sample_ids or remaining <= 0:
+                        continue
+                    known.add(info.video_id)
+                    db.add(self._new_video(info, campaign_id, session_id, text, via="nexlev"))
+                    added += 1
+                    remaining -= 1
+                stats.discovered += added
+                label = "viral outliers for the niche" if kind == "outliers" else f"YouTube search '{text}'"
+                activity.record(db, "nexlev_search", f"NexLev {label}: {len(infos)} results, {added} new",
+                                campaign_id=campaign_id, session_id=session_id,
+                                data={"kind": kind, "query": text[:200], "results": len(infos), "new": added})
+                db.commit()
 
     def _new_video(self, info, campaign_id: int, session_id: int, query: str, *, app_rank: int | None = None,
                    via: str = "api") -> DiscoveredVideo:

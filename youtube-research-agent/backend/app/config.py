@@ -53,6 +53,11 @@ class Settings(BaseSettings):
     # none | youtube_transcript_api (unofficial, see docs/DEVICEFARM.md)
     transcript_provider: str = "none"
 
+    # --- NexLev (optional video source; no YouTube quota) ----------------
+    # The remote MCP connector address from the NexLev account, and its key.
+    nexlev_mcp_url: str | None = None
+    nexlev_api_key: str | None = None
+
     # --- DeviceFarm.io device (ADB, from the Automation add-on) ---------
     # host:port shown in the DeviceFarm dashboard after enabling ADB.
     device_adb_address: str | None = None
