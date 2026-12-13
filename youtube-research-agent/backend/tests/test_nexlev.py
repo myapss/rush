@@ -155,3 +155,65 @@ def test_nexlev_failure_does_not_stop_the_session(client, agent, fakes, dispatch
         from app.models import ResearchSession
         s = db.scalars(select(ResearchSession).where(ResearchSession.campaign_id == cid)).all()[-1]
         assert s.status.value == "completed"
+
+
+# --- NexLev doing the YouTube API's reading work -------------------------------------------
+
+from app.services.nexlev import NexLevYouTube  # noqa: E402
+from tests.fakes import FakeYouTube  # noqa: E402
+
+DETAILS = [{"id": "mgMagdeRQ8Q", "title": "Billionaire Bet Her Friends the Janitor", "lengthSeconds": "2868",
+            "keywords": ["drama", "story"], "channelTitle": "Pearl Stories", "channelId": "UC5UWss8c9xKDpZBu2FtUsYA",
+            "description": "A story", "viewCount": "255233", "likeCount": "4100", "isLiveContent": False,
+            "publishedAt": "2026-10-03T00:00:00Z"}]
+COMMENTS = {"commentsCount": 2, "continuation": None, "data": [{"textDisplay": "Loved the ending"},
+                                                                  {"textDisplay": "Part 2 please"}]}
+TRANSCRIPT = [{"id": "mgMagdeRQ8Q", "selected": True, "transcript": [
+    {"startMs": 0, "endMs": 2000, "startTime": "0:00", "text": "She walked in"},
+    {"startMs": 2000, "endMs": 4000, "startTime": "0:02", "text": "and everyone\nlaughed"}]}]
+ROUTES = {"/api/external/youtube/search": (200, SEARCH), "/api/external/videos/details": (200, DETAILS),
+          "/api/external/videos/comments": (200, COMMENTS), "/api/external/videos/transcript": (200, TRANSCRIPT)}
+
+
+def test_nexlev_does_the_reading_and_youtube_spends_nothing():
+    log, yt = [], FakeYouTube()
+    client = NexLevYouTube(_api(ROUTES, log), fallback=yt)
+    ids = client.search("rich school", 10, order="date")
+    assert ids == ["4embgTAi0eA", "zNM0eQ4g31s"]
+    assert log[-1][1] == {"query": "rich school", "type": "video", "sortBy": "date"}
+    calls = len(log)
+    assert [v.duration_seconds for v in client.get_videos(ids)] == [3367, 5886]
+    assert len(log) == calls  # search results are reused: no details request
+    info = client.get_videos(["mgMagdeRQ8Q"])[0]
+    assert (info.duration_seconds, info.like_count, info.tags) == (2868, 4100, ["drama", "story"])
+    assert client.top_comments("mgMagdeRQ8Q") == ["Loved the ending", "Part 2 please"]
+    assert client.transcript("mgMagdeRQ8Q") == "She walked in and everyone laughed"
+    assert client.units_used == 0 and yt.searches == [] and client.nexlev_calls == len(log) == 4
+
+
+def test_youtube_api_takes_over_when_nexlev_fails():
+    yt = FakeYouTube()
+    client = NexLevYouTube(_api({p: (429, {}) for p in ROUTES}), fallback=yt)
+    ids = client.search("sourdough", 3)
+    assert len(ids) == 3 and yt.searches == [("sourdough", "relevance")]
+    assert [v.video_id for v in client.get_videos(ids)] == ids
+    assert client.transcript(ids[0]) is None
+    assert client.units_used == yt.units_used > 0
+    assert len(client.errors) == 5 and "429" in client.errors[0]
+
+
+def test_agent_uses_nexlev_transcripts_and_does_not_search_twice(client, agent, fakes, dispatcher):
+    from tests.test_suggestions import create
+    dispatcher.run_sessions_inline = False
+    cid = create(client)
+    client.put(f"/api/campaigns/{cid}/settings", json={"nexlev_discovery": True, "analyses_per_session": 2})
+    client.post(f"/api/campaigns/{cid}/start")
+    log = []
+    agent.youtube = NexLevYouTube(_api(ROUTES, log), fallback=fakes["youtube"])
+    agent.nexlev = FakeNexLev()
+    agent.run_session(cid)
+    assert fakes["youtube"].searches == []
+    assert agent.nexlev.calls == []  # the main search already went through NexLev
+    assert "4embgTAi0eA" in _rows(cid)
+    assert "She walked in and everyone laughed" in fakes["brain"].transcripts.values()
+    assert any(m.startswith("NexLev: ") for m in _events(cid, "nexlev_usage"))

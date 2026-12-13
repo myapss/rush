@@ -199,7 +199,7 @@ class ResearchAgent:
                 if not infos:
                     raise YouTubeError("Video not found or not public")
                 info = infos[0]
-                transcript = fetch_transcript(info.video_id, self.transcript_provider)
+                transcript = self._transcript(info.video_id)
                 sample.title = info.title
                 sample.channel_title = info.channel_title
                 sample.description = info.description
@@ -271,6 +271,8 @@ class ResearchAgent:
         stats = SessionStats()
         brain_in, brain_out = self.brain.usage.input_tokens, self.brain.usage.output_tokens
         yt_units_start = self.youtube.units_used
+        nexlev_start = getattr(self.youtube, "nexlev_calls", 0)
+        nexlev_errors_start = len(getattr(self.youtube, "errors", []))
         status, error = SessionStatus.COMPLETED, None
         self._quota_out = False
         self._watch_time_left = self._session_watch_time()
@@ -306,6 +308,16 @@ class ResearchAgent:
             session.youtube_quota_units = self.youtube.units_used - yt_units_start
             session.claude_input_tokens = self.brain.usage.input_tokens - brain_in
             session.claude_output_tokens = self.brain.usage.output_tokens - brain_out
+            if getattr(self.youtube, "via_nexlev", False):
+                errors = self.youtube.errors[nexlev_errors_start:]
+                activity.record(
+                    db, "nexlev_usage",
+                    f"NexLev: {self.youtube.nexlev_calls - nexlev_start} requests for search, details, "
+                    f"comments and transcripts"
+                    + (f"; {len(errors)} fell back to the YouTube API (last: {errors[-1]})" if errors else ""),
+                    campaign_id=campaign_id, session_id=session_id,
+                    data={"requests": self.youtube.nexlev_calls - nexlev_start, "fallbacks": len(errors)},
+                )
             session.summary = (
                 f"Discovered {stats.discovered}, analysed {stats.analysed} (watched {stats.watched}), "
                 f"saved {stats.saved}, skipped {stats.skipped}, {stats.drafts} comment drafts"
@@ -466,6 +478,16 @@ class ResearchAgent:
             # Quota left over: identify videos found earlier through suggestions.
             self._identify_suggested(db, campaign_id, session_id, lookups_left, can_spend)
 
+    def _transcript(self, video_id: str) -> str | None:
+        """NexLev's transcript when the YouTube client is NexLev-backed, else the
+        optional TRANSCRIPT_PROVIDER."""
+        reader = getattr(self.youtube, "transcript", None)
+        if callable(reader):
+            text = reader(video_id)
+            if text:
+                return text
+        return fetch_transcript(video_id, self.transcript_provider)
+
     def _discover_nexlev(self, campaign_id: int, session_id: int, stats: SessionStats) -> None:
         """Find videos through NexLev: the breakout videos of a channel Claude has
         saved before, and a live YouTube search for the campaign's queries.
@@ -495,7 +517,10 @@ class ResearchAgent:
             channel = self._outlier_channel(db, campaign_id)
             if channel:
                 plan.append(("outliers", channel))
-            plan += [("search", queries[(first + i) % len(queries)]) for i in range(n)]
+            if not getattr(self.youtube, "via_nexlev", False):
+                # When NexLev already runs the main search, searching again here
+                # would only spend NexLev quota twice on the same queries.
+                plan += [("search", queries[(first + i) % len(queries)]) for i in range(n)]
             sample_ids = set(db.scalars(select(SampleVideo.youtube_video_id).where(SampleVideo.campaign_id == campaign_id)))
             for i, (kind, text) in enumerate(plan[:searches_left]):
                 self._check_running(db, campaign)
@@ -843,7 +868,7 @@ class ResearchAgent:
                         activity.record(db, "device_error", f"Playback failed, continuing without device: {exc}",
                                         campaign_id=campaign_id, session_id=session_id, level="warning")
                 transcript = (None if is_suggested_id(video.youtube_video_id)
-                              else fetch_transcript(video.youtube_video_id, self.transcript_provider)) or device_transcript
+                              else self._transcript(video.youtube_video_id)) or device_transcript
                 recent = self._recent_research(db, campaign_id)
                 review = _review_from_row(video, transcript)
                 if settings.comment_drafts_enabled and video.comment_count != 0 and not is_suggested_id(video.youtube_video_id):

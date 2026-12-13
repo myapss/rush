@@ -5,9 +5,12 @@ NexLev quota (1 per request) and no YouTube Data API quota.
     NEXLEV_API_KEY   from the NexLev dashboard: Nexlev API -> Create API Key
                      (the API needs NexLev Pro or the n8n Pro package)
 
-Two read-only operations are used:
+Read-only operations used:
 - GET /api/external/youtube/search      live YouTube search (20 requests a minute)
 - GET /api/external/channels/outliers   a channel's videos that beat its average
+- GET /api/external/videos/details      a video's title, length, tags, counts
+- GET /api/external/videos/comments     a video's top comments
+- GET /api/external/videos/transcript   a video's transcript
 """
 
 from __future__ import annotations
@@ -112,7 +115,7 @@ class NexLevAPI:
     transport: httpx.BaseTransport | None = field(default=None, repr=False)  # tests
     calls: int = 0
 
-    def _get(self, path: str, params: dict[str, Any]) -> dict:
+    def _get_any(self, path: str, params: dict[str, Any]) -> Any:
         with httpx.Client(base_url=self.base_url, timeout=self.timeout, transport=self.transport) as client:
             r = client.get(path, params={k: v for k, v in params.items() if v is not None},
                            headers={"Authorization": f"Bearer {self.api_key}", "Accept": "application/json"})
@@ -127,9 +130,12 @@ class NexLevAPI:
         if r.status_code >= 400:
             raise NexLevError(f"NexLev answered {r.status_code}: {r.text[:200]}")
         try:
-            doc = r.json()
+            return r.json()
         except ValueError as exc:
             raise NexLevError("NexLev sent an unreadable answer") from exc
+
+    def _get(self, path: str, params: dict[str, Any]) -> dict:
+        doc = self._get_any(path, params)
         return doc if isinstance(doc, dict) else {}
 
     def search(self, query: str, max_results: int, recent: bool) -> list[VideoInfo]:
@@ -144,3 +150,111 @@ class NexLevAPI:
         doc = self._get("/api/external/channels/outliers",
                         {"id": channel_id, "maxVideos": 30, "minOutlierThreshold": 2.0})
         return videos_from_outliers(doc)[:max_results]
+
+    def details(self, video_id: str) -> VideoInfo | None:
+        return video_from_details(_first(self._get_any("/api/external/videos/details", {"videoId": video_id})))
+
+    def comments(self, video_id: str) -> list[str]:
+        doc = _first(self._get_any("/api/external/videos/comments", {"videoId": video_id}))
+        return [str(c.get("textDisplay") or "").strip()[:500] for c in doc.get("data", []) if c.get("textDisplay")]
+
+    def transcript(self, video_id: str) -> str | None:
+        doc = _first(self._get_any("/api/external/videos/transcript", {"videoId": video_id}))
+        text = " ".join(str(s.get("text") or "").replace("\n", " ").strip() for s in doc.get("transcript") or [])
+        return text[:60_000] or None
+
+
+def video_from_details(item: dict) -> VideoInfo | None:
+    vid = item.get("id") or item.get("videoId") or ""
+    if not VIDEO_ID.match(vid):
+        return None
+    return VideoInfo(
+        video_id=vid, title=item.get("title") or "", channel_id=item.get("channelId"),
+        channel_title=item.get("channelTitle"), description=item.get("description") or "",
+        tags=[t for t in item.get("keywords") or [] if isinstance(t, str)],
+        published_at=_date(item.get("publishedAt") or item.get("publishDate")),
+        duration_seconds=_int(item.get("lengthSeconds")), view_count=_int(item.get("viewCount")),
+        like_count=_int(item.get("likeCount")), thumbnail_url=_thumb(item.get("thumbnail")),
+        live_broadcast="live" if item.get("isLiveContent") and not _int(item.get("lengthSeconds")) else "none",
+    )
+
+
+def _first(doc: Any) -> dict:
+    if isinstance(doc, list):
+        return doc[0] if doc and isinstance(doc[0], dict) else {}
+    return doc if isinstance(doc, dict) else {}
+
+
+NexLevAPIRaw = NexLevAPI  # older name
+
+
+class NexLevYouTube:
+    """The agent's YouTube client, with NexLev doing what it can: search, video
+    details, comments and transcripts. Each call falls back to the YouTube
+    Data API if NexLev fails, so `units_used` counts only YouTube units."""
+
+    via_nexlev = True
+
+    def __init__(self, nexlev: NexLevAPI, fallback) -> None:
+        self.nexlev = nexlev
+        self.fallback = fallback
+        self._seen: dict[str, VideoInfo] = {}  # from search results: no extra NexLev call for details
+        self.errors: list[str] = []
+
+    @property
+    def units_used(self) -> int:
+        return self.fallback.units_used
+
+    @property
+    def nexlev_calls(self) -> int:
+        return self.nexlev.calls
+
+    def _fail(self, what: str, exc: Exception) -> None:
+        log.warning("NexLev %s failed, using the YouTube API: %s", what, exc)
+        self.errors.append(f"{what}: {exc}")
+
+    def search(self, query: str, max_results: int, order: str = "relevance", published_after: datetime | None = None):
+        try:
+            doc = self.nexlev._get("/api/external/youtube/search", {
+                "query": query, "type": "video", "sortBy": "date" if order == "date" else "relevance",
+                "uploadDate": "year" if published_after else None,
+            })
+        except (NexLevError, httpx.HTTPError) as exc:
+            self._fail("search", exc)
+            return self.fallback.search(query, max_results, order=order, published_after=published_after)
+        videos = videos_from_search(doc)[:max_results]
+        for v in videos:
+            self._seen[v.video_id] = v
+        return [v.video_id for v in videos]
+
+    def get_videos(self, video_ids: list[str]) -> list[VideoInfo]:
+        out, missing = [], []
+        for vid in video_ids:
+            if vid in self._seen:
+                out.append(self._seen[vid])
+                continue
+            try:
+                info = self.nexlev.details(vid)
+            except (NexLevError, httpx.HTTPError) as exc:
+                self._fail("video details", exc)
+                missing.append(vid)
+                continue
+            if info is not None:
+                out.append(info)
+        if missing:
+            out.extend(self.fallback.get_videos(missing))
+        return out
+
+    def top_comments(self, video_id: str, max_results: int = 20) -> list[str]:
+        try:
+            return self.nexlev.comments(video_id)[:max_results]
+        except (NexLevError, httpx.HTTPError) as exc:
+            self._fail("comments", exc)
+            return self.fallback.top_comments(video_id, max_results)
+
+    def transcript(self, video_id: str) -> str | None:
+        try:
+            return self.nexlev.transcript(video_id)
+        except (NexLevError, httpx.HTTPError) as exc:
+            self._fail("transcript", exc)
+            return None
