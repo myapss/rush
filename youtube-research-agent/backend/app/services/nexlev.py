@@ -24,7 +24,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from app.services.youtube import VideoInfo
+from app.services.youtube import VideoInfo, YouTubeQuotaExceeded
 
 log = logging.getLogger(__name__)
 
@@ -230,6 +230,7 @@ class NexLevYouTube:
         self.fallback = fallback
         self._seen: dict[str, VideoInfo] = {}  # from search results: no extra NexLev call for details
         self.errors: list[str] = []
+        self.allow_fallback = lambda: True  # the agent narrows this to the quota budget
 
     @property
     def units_used(self) -> int:
@@ -251,6 +252,8 @@ class NexLevYouTube:
             })
         except (NexLevError, httpx.HTTPError) as exc:
             self._fail("search", exc)
+            if not self.allow_fallback():
+                raise YouTubeQuotaExceeded(f"NexLev search failed ({exc}) and the YouTube quota budget is used up")
             return self.fallback.search(query, max_results, order=order, published_after=published_after)
         videos = videos_from_search(doc)[:max_results]
         for v in videos:

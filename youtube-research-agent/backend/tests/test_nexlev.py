@@ -279,3 +279,25 @@ def test_similar_videos_request_is_a_post():
     v = api.similar_videos("xIL0ssyMh1k", 5)[0]
     assert log == [("POST", "/api/external/similar-videos/videos", {"videoId": "xIL0ssyMh1k"})]
     assert (v.video_id, v.duration_seconds, v.view_count) == ("aB3cD4eF5gH", 942, 145230)
+
+
+def test_nexlev_search_runs_when_the_youtube_budget_is_spent(client, agent, fakes, dispatcher):
+    dispatcher.run_sessions_inline = False
+    cid = quota_used_campaign(client)
+    agent.youtube = NexLevYouTube(_api(ROUTES), fallback=fakes["youtube"])
+    agent.run_session(cid)
+    assert "4embgTAi0eA" in _rows(cid)
+    assert not _events(cid, "discovery_skipped")
+    assert fakes["youtube"].searches == []
+
+
+def test_no_youtube_fallback_search_once_the_budget_is_spent(client, agent, fakes, dispatcher):
+    dispatcher.run_sessions_inline = False
+    cid = quota_used_campaign(client)
+    agent.youtube = NexLevYouTube(_api({p: (429, {}) for p in ROUTES}), fallback=fakes["youtube"])
+    agent.run_session(cid)
+    assert fakes["youtube"].searches == []  # the budget would not cover it
+    with session_factory()() as db:
+        from app.models import ResearchSession
+        assert db.scalars(select(ResearchSession).where(ResearchSession.campaign_id == cid)).all()[-1].status.value \
+            == "completed"

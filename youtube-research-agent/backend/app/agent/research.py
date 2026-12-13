@@ -388,12 +388,16 @@ class ResearchAgent:
             assert campaign is not None
             settings = campaign.settings
             usage = daily_usage(db, campaign_id, settings, self.now())
-            if not can_discover(usage, settings):
+            # With NexLev doing the searches, the YouTube quota budget does not
+            # limit discovery (YouTube is only the fallback).
+            via_nexlev = getattr(self.youtube, "via_nexlev", False)
+            if not (usage.discovered < settings.daily_discovery_limit if via_nexlev
+                    else can_discover(usage, settings)):
                 reasons = []
                 if usage.discovered >= settings.daily_discovery_limit:
                     reasons.append(f"daily discovery limit reached ({usage.discovered}/{settings.daily_discovery_limit} "
                                    "videos today)")
-                if usage.youtube_units + 100 > settings.daily_youtube_quota_units:
+                if not via_nexlev and usage.youtube_units + 100 > settings.daily_youtube_quota_units:
                     self._quota_out = True
                     reasons.append(f"YouTube quota budget reached ({usage.youtube_units}/"
                                    f"{settings.daily_youtube_quota_units} units today; a search needs 100)")
@@ -423,11 +427,16 @@ class ResearchAgent:
             def can_spend(units: int) -> bool:
                 return (self.youtube.units_used - units_at_start) + units <= units_left
 
+            if via_nexlev:
+                # NexLev searches are free of YouTube quota; the YouTube fallback is
+                # only allowed while the budget still covers a search.
+                self.youtube.allow_fallback = lambda: can_spend(101)
+
             for idx in chosen:
                 self._check_running(db, campaign)
                 if remaining <= 0:
                     break
-                if (self.youtube.units_used - units_at_start) + 101 > units_left:
+                if not via_nexlev and (self.youtube.units_used - units_at_start) + 101 > units_left:
                     self._quota_out = True
                     break
                 query = queries[idx]
