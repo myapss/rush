@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.deps import require_token
 from app.api.routes import router
+from app.api.nexlev_routes import router as nexlev_router
 from app.api.youtube_routes import router as youtube_router
 from app.config import get_settings
 from app.db import session_scope
@@ -42,6 +43,7 @@ def create_app() -> FastAPI:
     )
     app.include_router(router, dependencies=[Depends(require_token)])
     app.include_router(youtube_router, dependencies=[Depends(require_token)])
+    app.include_router(nexlev_router, dependencies=[Depends(require_token)])
 
     @app.get("/healthz")
     def healthz() -> dict:

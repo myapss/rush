@@ -216,7 +216,7 @@ def test_agent_uses_nexlev_transcripts_and_does_not_search_twice(client, agent, 
     assert agent.nexlev.calls == []  # the main search already went through NexLev
     assert "4embgTAi0eA" in _rows(cid)
     assert "She walked in and everyone laughed" in fakes["brain"].transcripts.values()
-    assert any(m.startswith("NexLev: ") for m in _events(cid, "nexlev_usage"))
+    assert any(m.startswith("NexLev API: ") for m in _events(cid, "nexlev_usage"))
 
 
 # --- NexLev in suggestions mode ----------------------------------------------------------------

@@ -42,7 +42,8 @@ def _clean_db():
     with engine.begin() as conn:
         conn.execute(text(
             "TRUNCATE activity_logs, comment_drafts, video_analyses, discovered_videos, research_sessions, "
-            "agent_settings, sample_videos, research_campaigns, device_connections, users RESTART IDENTITY CASCADE"
+            "agent_settings, sample_videos, research_campaigns, device_connections, users, nexlev_connections "
+            "RESTART IDENTITY CASCADE"
         ))
     yield
 

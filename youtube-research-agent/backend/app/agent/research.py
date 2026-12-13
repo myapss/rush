@@ -324,7 +324,8 @@ class ResearchAgent:
                 errors = self.youtube.errors[nexlev_errors_start:]
                 activity.record(
                     db, "nexlev_usage",
-                    f"NexLev: {self.youtube.nexlev_calls - nexlev_start} requests for search, details, "
+                    f"NexLev {'MCP' if getattr(self.youtube.nexlev, 'via', '') == 'mcp' else 'API'}: "
+                    f"{self.youtube.nexlev_calls - nexlev_start} requests for search, details, "
                     f"comments and transcripts"
                     + (f"; {len(errors)} fell back to the YouTube API (last: {errors[-1]})" if errors else ""),
                     campaign_id=campaign_id, session_id=session_id,

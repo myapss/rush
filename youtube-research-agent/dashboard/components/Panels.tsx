@@ -13,6 +13,7 @@ import {
   type Decision,
   type Draft,
   type PhonesResponse,
+  type NexLevAccount,
   type YouTubeAccount,
   type ResearchSession,
   type Video,
@@ -238,6 +239,52 @@ function YouTubeAccountCard({ account, onChange }: { account: YouTubeAccount | n
             Connect YouTube
           </button>
         </>
+      )}
+      {err && <p className="error-text">{err}</p>}
+    </div>
+  );
+}
+
+function NexLevAccountCard() {
+  const [account, , reload] = useData<NexLevAccount>("/nexlev/account", 0);
+  const [err, setErr] = useState<string | null>(null);
+  if (!account) return null;
+  const using =
+    account.using === "mcp"
+      ? "NexLev MCP with your NexLev account (your plan's MCP limits)"
+      : account.using === "api"
+        ? "the NexLev API key (its monthly quota)"
+        : "no NexLev (YouTube Data API only)";
+  return (
+    <div className="callout small">
+      Runs use <b>{using}</b>.{" "}
+      {account.last_error && <span className="error-text">{account.last_error} </span>}
+      {account.connected ? (
+        <button
+          type="button"
+          className="secondary"
+          onClick={async () => {
+            if (!confirm("Disconnect NexLev? Runs then use the API key if one is set, else YouTube only.")) return;
+            await api("/nexlev/account", { method: "DELETE" });
+            reload();
+          }}
+        >
+          Disconnect NexLev
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              const { auth_url } = await api<{ auth_url: string }>("/nexlev/connect", { method: "POST" });
+              window.location.href = auth_url;
+            } catch (e) {
+              setErr((e as Error).message);
+            }
+          }}
+        >
+          Connect NexLev
+        </button>
       )}
       {err && <p className="error-text">{err}</p>}
     </div>
@@ -722,8 +769,9 @@ export function SettingsFields({
           onChange={(e) => setForm({ ...form, nexlev_discovery: e.target.checked })}
         />
         Also find videos with NexLev: its live YouTube search, and the breakout videos of channels already saved
-        (no YouTube quota; needs NEXLEV_API_KEY on the worker and NexLev Pro)
+        (no YouTube quota; needs the NexLev sign-in below, or NEXLEV_API_KEY on the worker)
       </label>
+      <NexLevAccountCard />
       <label className="check">
         <input
           type="checkbox"

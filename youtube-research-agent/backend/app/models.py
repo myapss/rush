@@ -354,6 +354,24 @@ class YouTubeAccount(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
 
 
+class NexLevConnection(Base):
+    """The user's NexLev account, signed in through NexLev's MCP OAuth, so the
+    worker uses NexLev MCP under the account's MCP limits instead of the
+    API key's monthly quota. One row. Tokens are encrypted at rest."""
+
+    __tablename__ = "nexlev_connections"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    client_id: Mapped[str] = mapped_column(String(300))
+    redirect_uri: Mapped[str] = mapped_column(Text)
+    access_token_encrypted: Mapped[str | None] = mapped_column(Text)
+    refresh_token_encrypted: Mapped[str | None] = mapped_column(Text)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    scope: Mapped[str | None] = mapped_column(Text)
+    connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+
+
 class ResearchSession(Base):
     __tablename__ = "research_sessions"
 

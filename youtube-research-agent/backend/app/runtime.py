@@ -60,12 +60,51 @@ def build_fallback_device(address: str | None, on_switch=None, phone_id: str | N
 from app.services.nexlev import NexLevAPI, NexLevYouTube  # noqa: E402
 
 
-def _youtube(s):
-    """NexLev does search, video details, comments and transcripts when a key is
-    set; the YouTube Data API is the fallback (and posts approved comments)."""
-    api = YouTubeDataAPI(s.youtube_api_key or "", s.youtube_region_code, s.youtube_relevance_language)
+def nexlev_redirect_uri(s) -> str:
+    return s.public_dashboard_url.rstrip("/") + "/api/nexlev/oauth/callback"
+
+
+def build_nexlev(s):
+    """NexLev MCP when the dashboard's NexLev sign-in is connected (the
+    account's MCP limits), else the REST API with NEXLEV_API_KEY (the key's
+    monthly quota), else None."""
+    try:
+        from sqlalchemy import select
+
+        from app.models import NexLevConnection
+        from app.services.crypto import SecretBox
+        from app.services.nexlev_mcp import NexLevMCP, NexLevOAuth, StoredNexLevTokens
+
+        sm = session_factory()
+        with sm() as db:
+            connected = db.scalar(select(NexLevConnection.id).where(
+                NexLevConnection.refresh_token_encrypted.is_not(None)))
+        if connected and s.token_encryption_key:
+            oauth = NexLevOAuth(s.nexlev_api_url, nexlev_redirect_uri(s), s.token_encryption_key)
+            return NexLevMCP(StoredNexLevTokens(sm, oauth, SecretBox(s.token_encryption_key), lock=_refresh_lock),
+                             s.nexlev_api_url)
+    except Exception:  # noqa: BLE001 - fall back to the key (or YouTube) rather than fail the run
+        import logging
+
+        logging.getLogger(__name__).exception("NexLev MCP unavailable")
     if s.nexlev_api_key:
-        return NexLevYouTube(NexLevAPI(s.nexlev_api_key, s.nexlev_api_url), fallback=api)
+        return NexLevAPI(s.nexlev_api_key, s.nexlev_api_url)
+    return None
+
+
+def _refresh_lock():
+    import redis
+
+    return redis.Redis.from_url(get_settings().redis_url).lock("nexlev:token-refresh", timeout=60,
+                                                               blocking_timeout=60)
+
+
+def _youtube(s, nexlev=None):
+    """NexLev does search, video details, comments and transcripts when it is
+    connected; the YouTube Data API is the fallback (and posts approved comments)."""
+    api = YouTubeDataAPI(s.youtube_api_key or "", s.youtube_region_code, s.youtube_relevance_language)
+    if nexlev is not None:
+        return NexLevYouTube(nexlev, fallback=api)
     return api
 
 def build_agent(device_address: str | None = None, static_device: bool = True, device=None):
@@ -74,14 +113,15 @@ def build_agent(device_address: str | None = None, static_device: bool = True, d
     from app.agent.research import ResearchAgent
 
     s = get_settings()
+    nexlev = build_nexlev(s)  # one client: its calls and MCP session are shared
     return ResearchAgent(
         session_maker=session_factory(),
-        youtube=_youtube(s),
+        youtube=_youtube(s, nexlev),
         brain=ClaudeResearchBrain(model=s.claude_model, effort=s.claude_effort, server_fallbacks=s.claude_server_fallbacks),
         device=_publishing(device if device is not None else (
             build_device(device_address) if (device_address or static_device) else None)),
         transcript_provider=s.transcript_provider,
-        nexlev=NexLevAPI(s.nexlev_api_key, s.nexlev_api_url) if s.nexlev_api_key else None,
+        nexlev=nexlev,
     )
 
 

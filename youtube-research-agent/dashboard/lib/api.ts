@@ -185,6 +185,16 @@ export interface YouTubeAccount {
   redirect_uri: string;
 }
 
+export interface NexLevAccount {
+  connected: boolean;
+  using: "mcp" | "api" | "none";
+  api_key_set: boolean;
+  connected_at: string | null;
+  expires_at: string | null;
+  last_error: string | null;
+  redirect_uri: string;
+}
+
 export interface ResearchSession {
   id: number;
   trigger: string;

@@ -112,7 +112,10 @@ def videos_from_outliers(doc: dict) -> list[VideoInfo]:
 
 def videos_from_similar(doc: Any) -> list[VideoInfo]:
     """POST /api/external/similar-videos/videos: a list ranked by similarity."""
-    items = doc if isinstance(doc, list) else (doc or {}).get("results", []) if isinstance(doc, dict) else []
+    if isinstance(doc, dict):
+        items = doc.get("results") or doc.get("videos") or []  # REST: list or results; MCP: videos
+    else:
+        items = doc if isinstance(doc, list) else []
     out = []
     for r in items:
         vid = (r or {}).get("videoId") or ""
@@ -136,6 +139,7 @@ class NexLevAPI:
     timeout: float = 60.0
     transport: httpx.BaseTransport | None = field(default=None, repr=False)  # tests
     calls: int = 0
+    via = "api"
 
     def _get_any(self, path: str, params: dict[str, Any], *, body: dict | None = None) -> Any:
         headers = {"Authorization": f"Bearer {self.api_key}", "Accept": "application/json"}
@@ -163,13 +167,13 @@ class NexLevAPI:
         doc = self._get_any(path, params)
         return doc if isinstance(doc, dict) else {}
 
-    def search(self, query: str, max_results: int, recent: bool) -> list[VideoInfo]:
+    def search_videos(self, query: str, sort: str = "relevance", upload_date: str | None = None) -> list[VideoInfo]:
         doc = self._get("/api/external/youtube/search", {
-            "query": query, "type": "video",
-            "sortBy": "views" if recent else "relevance",
-            "uploadDate": "month" if recent else None,
-        })
-        return videos_from_search(doc)[:max_results]
+            "query": query, "type": "video", "sortBy": sort, "uploadDate": upload_date})
+        return videos_from_search(doc)
+
+    def search(self, query: str, max_results: int, recent: bool) -> list[VideoInfo]:
+        return self.search_videos(query, "views" if recent else "relevance", "month" if recent else None)[:max_results]
 
     def channel_outliers(self, channel_id: str, max_results: int) -> list[VideoInfo]:
         doc = self._get("/api/external/channels/outliers",
@@ -225,7 +229,7 @@ class NexLevYouTube:
 
     via_nexlev = True
 
-    def __init__(self, nexlev: NexLevAPI, fallback) -> None:
+    def __init__(self, nexlev, fallback) -> None:  # nexlev: NexLevAPI or NexLevMCP
         self.nexlev = nexlev
         self.fallback = fallback
         self._seen: dict[str, VideoInfo] = {}  # from search results: no extra NexLev call for details
@@ -246,16 +250,13 @@ class NexLevYouTube:
 
     def search(self, query: str, max_results: int, order: str = "relevance", published_after: datetime | None = None):
         try:
-            doc = self.nexlev._get("/api/external/youtube/search", {
-                "query": query, "type": "video", "sortBy": "date" if order == "date" else "relevance",
-                "uploadDate": "year" if published_after else None,
-            })
+            videos = self.nexlev.search_videos(query, "date" if order == "date" else "relevance",
+                                               "year" if published_after else None)[:max_results]
         except (NexLevError, httpx.HTTPError) as exc:
             self._fail("search", exc)
             if not self.allow_fallback():
                 raise YouTubeQuotaExceeded(f"NexLev search failed ({exc}) and the YouTube quota budget is used up")
             return self.fallback.search(query, max_results, order=order, published_after=published_after)
-        videos = videos_from_search(doc)[:max_results]
         for v in videos:
             self._seen[v.video_id] = v
         return [v.video_id for v in videos]
