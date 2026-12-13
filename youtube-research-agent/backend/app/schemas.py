@@ -77,6 +77,8 @@ class SettingsIn(BaseModel):
     ad_skip_after_seconds: int | None = Field(default=None, ge=0, le=60)
     ads_watched_in_full_per_10: int | None = Field(default=None, ge=0, le=10)
     suggestions_when_quota_out: bool | None = None
+    skip_shorts: bool | None = None
+    english_only: bool | None = None
     # "" = any free phone
     phone_id: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9-]*$")
 
@@ -133,6 +135,8 @@ class SettingsOut(ORM):
     ads_watched_in_full_per_10: int
     phone_id: str | None = None
     suggestions_when_quota_out: bool = False
+    skip_shorts: bool = False
+    english_only: bool = False
 
 
 class CampaignOut(ORM):

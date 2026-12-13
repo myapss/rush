@@ -71,6 +71,7 @@ class VideoInfo:
     comment_count: int | None = None
     thumbnail_url: str | None = None
     live_broadcast: str | None = None
+    language: str | None = None  # YouTube's audio language, or the title's
 
     @property
     def url(self) -> str:
@@ -128,6 +129,7 @@ def parse_video_item(item: dict) -> VideoInfo:
         like_count=_int(stats.get("likeCount")),  # may be hidden by the uploader
         comment_count=_int(stats.get("commentCount")),  # absent when comments are disabled
         thumbnail_url=thumb,
+        language=snippet.get("defaultAudioLanguage") or snippet.get("defaultLanguage"),
         live_broadcast=snippet.get("liveBroadcastContent"),
     )
 

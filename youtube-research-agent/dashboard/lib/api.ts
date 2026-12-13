@@ -57,6 +57,8 @@ export interface AgentSettings {
   ad_skip_after_seconds: number;
   ads_watched_in_full_per_10: number;
   suggestions_when_quota_out: boolean;
+  skip_shorts: boolean;
+  english_only: boolean;
   /** DeviceFarm phone for this campaign; null/"" = any free phone */
   phone_id: string | null;
 }

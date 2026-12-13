@@ -690,6 +690,22 @@ export function SettingsFields({
       <label className="check">
         <input
           type="checkbox"
+          checked={form.skip_shorts}
+          onChange={(e) => setForm({ ...form, skip_shorts: e.target.checked })}
+        />
+        Skip Shorts (videos of 3 minutes or less, or tagged #shorts)
+      </label>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={form.english_only}
+          onChange={(e) => setForm({ ...form, english_only: e.target.checked })}
+        />
+        English videos only (YouTube&apos;s language for the video, or the title when YouTube gives none)
+      </label>
+      <label className="check">
+        <input
+          type="checkbox"
           checked={form.device_navigation_enabled}
           onChange={(e) => setForm({ ...form, device_navigation_enabled: e.target.checked })}
         />

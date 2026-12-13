@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.agent import activity
+from app.agent.filters import skip_reason
 from app.agent.schedule import can_discover, daily_usage, local_day_bounds
 from app.models import (
     ActivityLog,
@@ -475,6 +476,7 @@ class ResearchAgent:
             thumbnail_url=info.thumbnail_url,
             published_at=info.published_at,
             duration_seconds=info.duration_seconds,
+            language=(getattr(info, "language", None) or "")[:16] or None,
             view_count=info.view_count,
             like_count=info.like_count,
             comment_count=info.comment_count,
@@ -609,7 +611,9 @@ class ResearchAgent:
                 .order_by(DiscoveredVideo.app_search_rank.asc().nulls_last(), DiscoveredVideo.discovered_at.desc())
                 .limit(TRIAGE_BATCH)
             ).all()
+            candidates = self._apply_filters(db, candidates, campaign.settings, campaign_id, session_id, stats)
             if not candidates:
+                db.commit()
                 return
             self._check_running(db, campaign)
             result = self.brain.triage(self._context(db, campaign), [_review_from_row(v) for v in candidates])
@@ -650,6 +654,29 @@ class ResearchAgent:
             )
             db.commit()
 
+    def _apply_filters(self, db: Session, videos: list, settings, campaign_id: int, session_id: int,
+                       stats: SessionStats) -> list:
+        """Skip the videos the campaign's filters rule out (Shorts, non-English)
+        before Claude or the phone spends anything on them."""
+        kept, skipped = [], []
+        for video in videos:
+            reason = skip_reason(settings, title=video.title, description=video.description, tags=video.tags,
+                                 duration_seconds=video.duration_seconds, language=video.language)
+            if reason is None:
+                kept.append(video)
+                continue
+            video.status = VideoStatus.SKIPPED
+            video.decision = Decision.SKIP
+            video.processed_at = self.now()
+            video.triage_reason = f"Skipped by the campaign's filters: {reason}"
+            stats.skipped += 1
+            skipped.append(f"'{video.title[:60]}' ({reason})")
+        if skipped:
+            activity.record(db, "filtered", f"Skipped {len(skipped)} video(s) by the campaign's filters: "
+                            + "; ".join(skipped[:5]) + (" …" if len(skipped) > 5 else ""),
+                            campaign_id=campaign_id, session_id=session_id)
+        return kept
+
     # Steps C + D -----------------------------------------------------------
     def _analyse(self, campaign_id: int, session_id: int, stats: SessionStats) -> None:
         with self.sm() as db:
@@ -672,6 +699,8 @@ class ResearchAgent:
                 )
                 .limit(budget)
             ).all()
+            # Picked before the campaign's filters were turned on.
+            videos = self._apply_filters(db, videos, settings, campaign_id, session_id, stats)
             ctx = self._context(db, campaign)
             # None = not checked yet. The phone is only checked (and, with
             # DeviceFarm power, started) when a video actually qualifies.
@@ -898,9 +927,15 @@ class ResearchAgent:
                     # part of it (up to the watch limit) is the only evidence there is.
                     read = read_suggestions(device, nav, self.sleep, pages=SUGGESTION_PAGES,
                                             reader=self.brain.read_suggestion_cards)
-                    cards = [c for c in read if normalize_title(c.title) not in known]
+                    fresh = [c for c in read if normalize_title(c.title) not in known]
+                    cards = [c for c in fresh if skip_reason(settings, title=c.title,
+                                                              duration_seconds=c.duration_seconds) is None]
+                    for c in fresh:
+                        if c not in cards:
+                            known.add(normalize_title(c.title))  # filtered out: never offered again
                     if not cards:
-                        why = (f"{len(read)} read, all already seen" if read
+                        why = (f"{len(fresh)} new, all ruled out by the campaign's filters (Shorts / non-English)"
+                               if fresh else f"{len(read)} read, all already seen" if read
                                else "no video cards could be read under the player")
                         note = f"No new suggestions under '{current}' to follow ({why})" + (
                             f"; {'; '.join(nav.notes[-2:])}" if nav.notes else "")
