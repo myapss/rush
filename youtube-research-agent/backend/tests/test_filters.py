@@ -35,6 +35,8 @@ def test_shorts(title, duration, tags, expected):
     ("Golden School (Episode 1)", None, True),
     ("He Wore The Same Shirt Every Day… Then The Whole Class Did THIS 😭💛", None, True),
     ("Any title", "en-US", True),
+    ("School ki Sab Se Ghareeb Ladki Aur Ameer Ladka, Nafrat Se Shuru Hui", "en", False),  # labelled English
+    ("The Rich Kid Who Called Me Laundromat Boy", "en", True),
     ("Any title", "hi", False),
 ])
 def test_english(title, language, expected):

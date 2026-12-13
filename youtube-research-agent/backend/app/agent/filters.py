@@ -20,7 +20,7 @@ _OTHER = set(
     "não você uma com mais ele ela sua seu foi mas na escola ninguém menina "  # Portuguese
     "les des est une pour dans avec elle sont qui "  # French
     "dan yang tidak ini itu dengan untuk di balik penuh sekolah dimulai buruk "  # Indonesian / Malay
-    "hai mein aur ka ki ke ko ne kya jise sab thay tha thi kaise kisne gareeb ladki ladka "  # Hindi/Urdu in English letters
+    "hai mein aur ka ki ke ko ne kya jise sab se thay tha thi kaise kisne gareeb ghareeb ameer ladki ladka nafrat "  # Hindi/Urdu in English letters
     "und nicht ist mit sie ein eine das "  # German
     "ve bir ile için çok "  # Turkish
     "ng mga sa ang hindi "  # Tagalog
@@ -46,14 +46,22 @@ def _non_latin_share(text: str) -> float:
 
 def is_english(title: str, description: str | None = None, language: str | None = None) -> bool:
     """YouTube's own language for the video when it has one; otherwise a
-    judgement from the title (and the start of the description)."""
+    judgement from the title (and the start of the description). Uploaders
+    sometimes leave the language on English, so a title that is clearly in
+    another language still counts as not English."""
+    title_words = re.findall(r"[^\W\d_]+", (title or "").lower())
+    title_english = sum(w in _ENGLISH for w in title_words)
+    title_other = sum(w in _OTHER for w in title_words)
+    clearly_other = _non_latin_share(title or "") > 0.3 or (title_other >= 3 and title_other > 2 * title_english)
     if language:
         code = language.lower()
         if code.startswith("en") or code in ("zxx", "und", "mul"):
-            return True
+            return not clearly_other
+        return False
+    if clearly_other:
         return False
     text = f"{title or ''} {(description or '')[:300]}"
-    if _non_latin_share(title or "") > 0.3 or _non_latin_share(text) > 0.5:
+    if _non_latin_share(text) > 0.5:
         return False
     words = re.findall(r"[^\W\d_]+", text.lower())
     english = sum(w in _ENGLISH for w in words)
