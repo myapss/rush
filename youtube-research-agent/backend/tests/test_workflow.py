@@ -177,6 +177,32 @@ def test_full_video_watch_respects_session_time_budget(client, fakes, dispatcher
     assert s["videos_analysed"] == 3 and s["videos_watched"] == 1  # one 600 s video fits, then metadata only
 
 
+def test_watching_stops_at_the_session_deadline_not_only_the_watch_budget(client, fakes, dispatcher, clock,
+                                                                         monkeypatch):
+    """Ads, navigation and analysis take wall-clock time on top of watching: a
+    run that only counted watching outlived the stale timeout, lost its phone
+    lock and overlapped the next run on the same phone."""
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "session_stale_after_minutes", 60)  # 40 minutes of watching
+    brain = fakes["brain"]
+    evaluate = brain.evaluate
+
+    def slow_evaluate(*args, **kwargs):
+        clock.advance(minutes=35)  # time spent outside the watch window
+        return evaluate(*args, **kwargs)
+
+    monkeypatch.setattr(brain, "evaluate", slow_evaluate)
+    cid = create(client)
+    client.put(f"/api/campaigns/{cid}/settings", json={"watch_full_video": True, "analyses_per_session": 3})
+    client.post(f"/api/campaigns/{cid}/start")
+    s = client.get(f"/api/campaigns/{cid}/sessions").json()[0]
+    assert s["status"] == "completed"
+    # Three 600 s videos fit the 40-minute budget, but after the first one the
+    # deadline leaves under 10 minutes: the rest are analysed without watching.
+    assert s["videos_analysed"] == 3 and s["videos_watched"] == 1
+
+
 def test_second_session_avoids_duplicates_and_rotates_queries(client, fakes, agent, clock):
     cid = create(client)
     client.post(f"/api/campaigns/{cid}/start")

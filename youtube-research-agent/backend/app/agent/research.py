@@ -179,6 +179,17 @@ class ResearchAgent:
         # mode then takes over) and how much watching time is left.
         self._quota_out = False
         self._watch_time_left = self._session_watch_time()
+        self._deadline: datetime | None = None
+
+    def _time_left(self) -> float:
+        """Watching time this session may still start: the watching budget, and
+        never past the wall-clock deadline. Ads, navigation and analysis take
+        time too, so the budget alone let a run outlast the stale timeout (its
+        phone lock then expired and the next run took the same phone)."""
+        left = float(self._watch_time_left)
+        if self._deadline is not None:
+            left = min(left, (self._deadline - self.now()).total_seconds())
+        return left
 
     @staticmethod
     def _session_watch_time() -> int:
@@ -277,6 +288,7 @@ class ResearchAgent:
         status, error = SessionStatus.COMPLETED, None
         self._quota_out = False
         self._watch_time_left = self._session_watch_time()
+        self._deadline = self.now() + timedelta(seconds=self._session_watch_time())
         try:
             self._ensure_sample(campaign_id)
             self._discover(campaign_id, session_id, stats)
@@ -889,7 +901,7 @@ class ResearchAgent:
                     device_ok is not False
                     and watch_budget > 0
                     and (video.duration_seconds or 0) <= max_watch
-                    and (window := self._watch_window(settings, video.duration_seconds)) <= self._watch_time_left
+                    and (window := self._watch_window(settings, video.duration_seconds)) <= self._time_left()
                     and (device_ok := self._device_ready(db) if device_ok is None else device_ok)
                 ):
                     # Watching takes up to an hour: end the database transaction
@@ -1173,7 +1185,7 @@ class ResearchAgent:
                         # Stop before the end: at the end YouTube autoplays the next
                         # video and the suggestions under this one are gone.
                         window = max(30, min(window, card.duration_seconds - SUGGESTION_END_MARGIN_S))
-                    if window > self._watch_time_left:
+                    if window > self._time_left():
                         activity.record(db, "suggestions", "Session watching time used up; stopping suggestions",
                                         campaign_id=campaign_id, session_id=session_id)
                         break
