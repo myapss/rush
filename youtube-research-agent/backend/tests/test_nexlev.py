@@ -217,3 +217,65 @@ def test_agent_uses_nexlev_transcripts_and_does_not_search_twice(client, agent, 
     assert "4embgTAi0eA" in _rows(cid)
     assert "She walked in and everyone laughed" in fakes["brain"].transcripts.values()
     assert any(m.startswith("NexLev: ") for m in _events(cid, "nexlev_usage"))
+
+
+# --- NexLev in suggestions mode ----------------------------------------------------------------
+
+class IdentifyingNexLev(FakeNexLev):
+    """Finds each suggestion card's real video; 'Shaping a batard' is a Short."""
+
+    def search(self, query, max_results, recent):
+        self.calls.append(("search", query))
+        vid = ("REAL" + str(abs(hash(query)))[:7]).ljust(11, "0")[:11]
+        return [VideoInfo(video_id=vid, title=query, channel_title="Baker",
+                          duration_seconds=40 if "batard" in query else 602, comment_count=3)]
+
+    def similar_videos(self, video_id, max_results):
+        self.calls.append(("similar", video_id))
+        return [self._v("NXSIMILAR01", "Another sourdough story")]
+
+
+def test_suggestions_every_session_identify_each_pick_with_nexlev(client, agent, fakes, dispatcher):
+    from tests.test_suggestions import GRAPH, SuggestDevice, suggested_rows
+    dispatcher.run_sessions_inline = False
+    cid = quota_used_campaign(client, suggestions_every_session=True, nexlev_discovery=True, skip_shorts=True,
+                              daily_nexlev_searches=0)
+    agent.device = SuggestDevice(GRAPH)
+    agent.nexlev = IdentifyingNexLev()
+    agent.run_session(cid)
+    rows = suggested_rows(cid)
+    assert [r.title for r in rows] == ["Sourdough starter day 1"]  # the batard Short was ruled out before the tap
+    assert rows[0].youtube_video_id.startswith("REAL") and rows[0].channel_title == "Baker"
+    assert any("identified with NexLev before the tap" in m for m in _events(cid, "suggestions"))
+    assert any("Not tapped after the NexLev check" in m and "batard" in m for m in _events(cid, "suggestions"))
+
+
+def test_similar_videos_of_a_saved_video_once_a_day_cap(client, agent, fakes, dispatcher):
+    from datetime import datetime, timezone
+
+    from app.models import Decision
+    dispatcher.run_sessions_inline = False
+    cid = quota_used_campaign(client, nexlev_discovery=True, daily_nexlev_similar=1)
+    with session_factory()() as db:
+        db.add(DiscoveredVideo(campaign_id=cid, youtube_video_id="SAVED000001", url="u", title="A saved story",
+                               decision=Decision.SAVE, search_query="q", discovered_at=datetime.now(timezone.utc)))
+        db.commit()
+    agent.nexlev = IdentifyingNexLev()
+    agent.run_session(cid)
+    agent.run_session(cid)
+    assert [c for c in agent.nexlev.calls if c[0] == "similar"] == [("similar", "SAVED000001")]
+    assert _rows(cid)["NXSIMILAR01"].discovered_via == "nexlev"
+    assert any("similar to saved 'A saved story'" in m for m in _events(cid, "nexlev_similar"))
+
+
+def test_similar_videos_request_is_a_post():
+    log = []
+
+    def handler(request):
+        log.append((request.method, request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json=[{"type": "video", "videoId": "aB3cD4eF5gH", "title": "Similar",
+                                          "similarity_score": 85, "lengthText": "15:42", "viewCount": "145230"}])
+    api = NexLevAPI("KEY", transport=httpx.MockTransport(handler))
+    v = api.similar_videos("xIL0ssyMh1k", 5)[0]
+    assert log == [("POST", "/api/external/similar-videos/videos", {"videoId": "xIL0ssyMh1k"})]
+    assert (v.video_id, v.duration_seconds, v.view_count) == ("aB3cD4eF5gH", 942, 145230)

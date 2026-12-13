@@ -81,6 +81,8 @@ class SettingsIn(BaseModel):
     english_only: bool | None = None
     nexlev_discovery: bool | None = None
     daily_nexlev_searches: int | None = Field(default=None, ge=0, le=200)
+    suggestions_every_session: bool | None = None
+    daily_nexlev_similar: int | None = Field(default=None, ge=0, le=50)
     # "" = any free phone
     phone_id: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9-]*$")
 
@@ -141,6 +143,8 @@ class SettingsOut(ORM):
     english_only: bool = False
     nexlev_discovery: bool = False
     daily_nexlev_searches: int = 20
+    suggestions_every_session: bool = False
+    daily_nexlev_similar: int = 5
 
 
 class CampaignOut(ORM):

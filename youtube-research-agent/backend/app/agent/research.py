@@ -73,6 +73,7 @@ TRIAGE_BATCH = 30
 SUGGESTION_END_MARGIN_S = 20
 SUGGESTION_PAGES = 4  # scrolls of the list read under a video
 SUGGESTED_PREFIX = "app-"
+SUGGESTION_LOOKUPS_PER_PICK = 3  # NexLev checks before giving up on a page's candidates
 
 
 def suggested_id(title: str, channel: str | None) -> str:
@@ -282,8 +283,7 @@ class ResearchAgent:
             self._discover_nexlev(campaign_id, session_id, stats)
             self._triage(campaign_id, session_id, stats)
             self._analyse(campaign_id, session_id, stats)
-            if self._quota_out:
-                self._follow_suggestions(campaign_id, session_id, stats)
+            self._follow_suggestions(campaign_id, session_id, stats)
         except SessionAborted as exc:
             status, error = SessionStatus.ABORTED, str(exc)
         except (ClaudeUnavailable, YouTubeError, DeviceError) as exc:
@@ -508,7 +508,7 @@ class ResearchAgent:
                 ActivityLog.campaign_id == campaign_id, ActivityLog.event.in_(("nexlev_search", "nexlev_error")),
                 ResearchSession.started_at >= start, ResearchSession.started_at < end)) or 0
             searches_left = settings.daily_nexlev_searches - used
-            if remaining <= 0 or searches_left <= 0:
+            if remaining <= 0:
                 return
             queries = campaign.search_queries or []
             n = min(settings.queries_per_session, len(queries))
@@ -522,7 +522,7 @@ class ResearchAgent:
                 # would only spend NexLev quota twice on the same queries.
                 plan += [("search", queries[(first + i) % len(queries)]) for i in range(n)]
             sample_ids = set(db.scalars(select(SampleVideo.youtube_video_id).where(SampleVideo.campaign_id == campaign_id)))
-            for i, (kind, text) in enumerate(plan[:searches_left]):
+            for i, (kind, text) in enumerate(plan[:max(0, searches_left)]):
                 self._check_running(db, campaign)
                 if remaining <= 0:
                     break
@@ -553,6 +553,55 @@ class ResearchAgent:
                                 campaign_id=campaign_id, session_id=session_id,
                                 data={"kind": kind, "query": text[:200], "results": len(infos), "new": added})
                 db.commit()
+            self._discover_similar(db, campaign_id, session_id, settings, stats, remaining, sample_ids)
+
+    def _discover_similar(self, db: Session, campaign_id: int, session_id: int, settings, stats: SessionStats,
+                          remaining: int, sample_ids: set[str]) -> None:
+        """Ask NexLev for videos like the latest video Claude saved that it has
+        not been asked about before: once a session, within the daily cap
+        (10 NexLev quota a lookup). They join the normal analyse/watch queue."""
+        if remaining <= 0 or settings.daily_nexlev_similar <= 0 or not hasattr(self.nexlev, "similar_videos"):
+            return
+        start, end = local_day_bounds(settings, self.now())
+        done = db.execute(select(ActivityLog.data, ResearchSession.started_at).join(
+            ResearchSession, ResearchSession.id == ActivityLog.session_id).where(
+            ActivityLog.campaign_id == campaign_id, ActivityLog.event == "nexlev_similar")).all()
+        today = sum(1 for _, started in done if start <= started < end)
+        if today >= settings.daily_nexlev_similar:
+            return
+        asked = {(data or {}).get("video_id") for data, _ in done}
+        seed = db.execute(
+            select(DiscoveredVideo.youtube_video_id, DiscoveredVideo.title).where(
+                DiscoveredVideo.campaign_id == campaign_id, DiscoveredVideo.decision == Decision.SAVE,
+                ~DiscoveredVideo.youtube_video_id.startswith(SUGGESTED_PREFIX),
+                DiscoveredVideo.youtube_video_id.not_in(asked or {""}))
+            .order_by(DiscoveredVideo.processed_at.desc().nulls_last()).limit(1)
+        ).first()
+        if seed is None:
+            return
+        seed_id, seed_title = seed
+        try:
+            infos = self.nexlev.similar_videos(seed_id, settings.results_per_query)  # type: ignore[union-attr]
+        except (NexLevError, httpx.HTTPError) as exc:
+            activity.record(db, "nexlev_error", f"NexLev similar videos unavailable, continuing without them: {exc}",
+                            campaign_id=campaign_id, session_id=session_id, level="warning")
+            db.commit()
+            return
+        ids = [v.video_id for v in infos]
+        known = set(db.scalars(select(DiscoveredVideo.youtube_video_id).where(
+            DiscoveredVideo.campaign_id == campaign_id, DiscoveredVideo.youtube_video_id.in_(ids)))) if ids else set()
+        added = 0
+        for info in infos:
+            if info.video_id in known or info.video_id in sample_ids or added >= remaining:
+                continue
+            known.add(info.video_id)
+            db.add(self._new_video(info, campaign_id, session_id, f"similar to '{seed_title}'", via="nexlev"))
+            added += 1
+        stats.discovered += added
+        activity.record(db, "nexlev_similar", f"NexLev videos similar to saved '{seed_title}': {len(infos)} results, "
+                        f"{added} new", campaign_id=campaign_id, session_id=session_id,
+                        data={"video_id": seed_id, "results": len(infos), "new": added})
+        db.commit()
 
     def _outlier_channel(self, db: Session, campaign_id: int) -> str | None:
         """A channel with a video Claude saved, whose breakout videos NexLev has
@@ -963,7 +1012,8 @@ class ResearchAgent:
             campaign = db.get(Campaign, campaign_id)
             assert campaign is not None
             settings = campaign.settings
-            if not (settings.suggestions_when_quota_out and settings.watch_enabled and self.device is not None):
+            wanted = (self._quota_out and settings.suggestions_when_quota_out) or settings.suggestions_every_session
+            if not (wanted and settings.watch_enabled and self.device is not None):
                 return
             usage = daily_usage(db, campaign_id, settings, self.now())
             hops = min(
@@ -994,9 +1044,16 @@ class ResearchAgent:
             known |= {normalize_title(t or "") for t in db.scalars(
                 select(SampleVideo.title).where(SampleVideo.campaign_id == campaign_id))}
             threshold = settings.min_relevance_to_analyse
-            activity.record(db, "suggestions", f"YouTube quota budget used up: following YouTube's suggestions "
-                            f"on the phone, starting under '{current}'", campaign_id=campaign_id,
+            why = "YouTube quota budget used up" if self._quota_out else "Suggestions every session"
+            finder = self._nexlev_finder()
+            activity.record(db, "suggestions", f"{why}: following YouTube's suggestions on the phone, starting "
+                            f"under '{current}'" + (" (each pick is identified with NexLev before the tap)"
+                                                    if finder else ""), campaign_id=campaign_id,
                             session_id=session_id)
+            known_ids = set(db.scalars(select(DiscoveredVideo.youtube_video_id).where(
+                DiscoveredVideo.campaign_id == campaign_id)))
+            known_ids |= set(db.scalars(select(SampleVideo.youtube_video_id).where(
+                SampleVideo.campaign_id == campaign_id)))
             db.commit()
 
             device = self.device
@@ -1066,11 +1123,37 @@ class ResearchAgent:
                         ((_clamp(i.relevance_score, 0, 100) or 0, i) for i in triage.items
                          if i.video_id in by_id and i.worth_deeper_look),
                         key=lambda t: -t[0])
-                    best = next(((score, i) for score, i in ranked if score >= threshold), None)
+                    best, info, ruled_out = None, None, []
+                    for score, i in ranked:
+                        if score < threshold:
+                            break
+                        if finder is None or len(ruled_out) >= SUGGESTION_LOOKUPS_PER_PICK:
+                            best = (score, i)
+                            break
+                        c = by_id[i.video_id]
+                        found = self._identify_card(finder, c, session_id, campaign_id, db)
+                        if found is False:  # NexLev unavailable: carry on without it
+                            finder = None
+                            best = (score, i)
+                            break
+                        if found is not None:
+                            why_not = ("already in this campaign" if found.video_id in known_ids
+                                       else skip_reason(settings, title=found.title, description=found.description,
+                                                        duration_seconds=found.duration_seconds))
+                            if why_not:
+                                known.add(normalize_title(c.title))
+                                ruled_out.append(f"'{c.title}' ({why_not})")
+                                continue
+                        best, info = (score, i), found
+                        break
+                    if ruled_out:
+                        activity.record(db, "suggestions", "Not tapped after the NexLev check: " + "; ".join(ruled_out),
+                                        campaign_id=campaign_id, session_id=session_id)
                     if best is None:
                         top = ranked[0][0] if ranked else 0
                         note = (f"None of the {len(cards)} suggestions under '{current}' "
-                                f"is relevant enough (best {top}/100, minimum {threshold})")
+                                f"is relevant enough (best {top}/100, minimum {threshold})") if not ruled_out else (
+                            f"No usable suggestion left under '{current}' after the NexLev check")
                         if next_start(note):
                             continue
                         break
@@ -1100,7 +1183,17 @@ class ResearchAgent:
                                             level="warning")
                             break
                         continue
-                    video = DiscoveredVideo(
+                    if info is not None:
+                        known_ids.add(info.video_id)
+                        video = self._new_video(info, campaign_id, session_id, f"suggested under '{current}'",
+                                                via="suggested")
+                        video.channel_title = video.channel_title or card.channel
+                        video.duration_seconds = video.duration_seconds or card.duration_seconds
+                        video.relevance_score, video.triage_reason = score, item.reason
+                        video.status = VideoStatus.SELECTED
+                    else:
+                        video = None
+                    video = video or DiscoveredVideo(
                         campaign_id=campaign_id,
                         session_id=session_id,
                         youtube_video_id=item.video_id,
@@ -1136,11 +1229,15 @@ class ResearchAgent:
                         campaign_id=campaign_id, session_id=session_id,
                         data={"notes": watch.notes[:10], "suggested_under": current, "relevance": score},
                     )
-                    review = _review_from_row(video, watch.transcript)
-                    # No comment drafts: a comment can only be posted once the
-                    # video's real id is known.
+                    identified = not is_suggested_id(video.youtube_video_id)
+                    transcript = (self._transcript(video.youtube_video_id) if identified else None) or watch.transcript
+                    review = _review_from_row(video, transcript)
+                    # Comment drafts only for identified videos: a comment can only
+                    # be posted once the video's real id is known.
                     self._evaluate_and_record(db, ctx, video, review, watch.frames, watch.watched_seconds,
-                                              self._recent_research(db, campaign_id), False,
+                                              self._recent_research(db, campaign_id),
+                                              settings.comment_drafts_enabled and identified
+                                              and video.comment_count != 0,
                                               campaign_id, session_id, stats)
                     current = card.title
             except DeviceError as exc:
@@ -1154,6 +1251,31 @@ class ResearchAgent:
                     device.stop_playback()
                 except DeviceError:
                     pass
+
+    def _nexlev_finder(self):
+        """NexLev, if it is set up, to identify suggested videos (1 request each)."""
+        finder = self.nexlev or getattr(self.youtube, "nexlev", None)
+        return finder if finder is not None and hasattr(finder, "search") else None
+
+    def _identify_card(self, finder, card: SuggestionCard, session_id: int, campaign_id: int, db: Session):
+        """The real video behind a suggestion card: a NexLev search for its exact
+        title, accepted only on the same title (and channel). None if not found,
+        False if NexLev cannot be used."""
+        try:
+            results = finder.search(card.title, 10, recent=False)
+        except (NexLevError, httpx.HTTPError) as exc:
+            activity.record(db, "nexlev_error", f"NexLev could not identify suggestions, continuing without it: {exc}",
+                            campaign_id=campaign_id, session_id=session_id, level="warning")
+            db.commit()
+            return False
+        want_title, want_channel = normalize_title(card.title), normalize_title(card.channel or "")
+        for info in results:
+            if normalize_title(info.title) != want_title:
+                continue
+            if want_channel and info.channel_title and normalize_title(info.channel_title) != want_channel:
+                continue
+            return info
+        return None
 
     def _suggestion_seeds(self, db: Session, campaign_id: int, limit: int = 4) -> list[tuple[str, str]]:
         """(video id, title) pairs to start from, best first: the latest saved

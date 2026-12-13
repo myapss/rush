@@ -11,6 +11,7 @@ Read-only operations used:
 - GET /api/external/videos/details      a video's title, length, tags, counts
 - GET /api/external/videos/comments     a video's top comments
 - GET /api/external/videos/transcript   a video's transcript
+- POST /api/external/similar-videos/videos  videos like a given one (10 quota)
 """
 
 from __future__ import annotations
@@ -43,6 +44,8 @@ class NexLevSource(Protocol):
     def search(self, query: str, max_results: int, recent: bool) -> list[VideoInfo]: ...
 
     def channel_outliers(self, channel_id: str, max_results: int) -> list[VideoInfo]: ...
+
+    def similar_videos(self, video_id: str, max_results: int) -> list[VideoInfo]: ...
 
 
 def parse_clock(text: str | None) -> int | None:
@@ -107,6 +110,25 @@ def videos_from_outliers(doc: dict) -> list[VideoInfo]:
     return out
 
 
+def videos_from_similar(doc: Any) -> list[VideoInfo]:
+    """POST /api/external/similar-videos/videos: a list ranked by similarity."""
+    items = doc if isinstance(doc, list) else (doc or {}).get("results", []) if isinstance(doc, dict) else []
+    out = []
+    for r in items:
+        vid = (r or {}).get("videoId") or ""
+        if r.get("type", "video") != "video" or not VIDEO_ID.match(vid):
+            continue
+        score = r.get("similarity_score")
+        out.append(VideoInfo(
+            video_id=vid, title=r.get("title") or "", channel_id=r.get("channelId"),
+            channel_title=r.get("channelTitle"),
+            description=(f"NexLev similarity {score}/100. " if score is not None else "") + (r.get("description") or ""),
+            duration_seconds=parse_clock(r.get("lengthText")), view_count=_int(r.get("viewCount")),
+            thumbnail_url=_thumb(r.get("thumbnail")),
+        ))
+    return out
+
+
 @dataclass
 class NexLevAPI:
     api_key: str
@@ -115,10 +137,13 @@ class NexLevAPI:
     transport: httpx.BaseTransport | None = field(default=None, repr=False)  # tests
     calls: int = 0
 
-    def _get_any(self, path: str, params: dict[str, Any]) -> Any:
+    def _get_any(self, path: str, params: dict[str, Any], *, body: dict | None = None) -> Any:
+        headers = {"Authorization": f"Bearer {self.api_key}", "Accept": "application/json"}
         with httpx.Client(base_url=self.base_url, timeout=self.timeout, transport=self.transport) as client:
-            r = client.get(path, params={k: v for k, v in params.items() if v is not None},
-                           headers={"Authorization": f"Bearer {self.api_key}", "Accept": "application/json"})
+            if body is not None:
+                r = client.post(path, json=body, headers=headers)
+            else:
+                r = client.get(path, params={k: v for k, v in params.items() if v is not None}, headers=headers)
         self.calls += 1
         if r.status_code == 401:
             raise NexLevError("NexLev refused the API key (401): check NEXLEV_API_KEY")
@@ -150,6 +175,11 @@ class NexLevAPI:
         doc = self._get("/api/external/channels/outliers",
                         {"id": channel_id, "maxVideos": 30, "minOutlierThreshold": 2.0})
         return videos_from_outliers(doc)[:max_results]
+
+    def similar_videos(self, video_id: str, max_results: int) -> list[VideoInfo]:
+        """Videos like this one by topic and audience (10 NexLev quota a call)."""
+        doc = self._get_any("/api/external/similar-videos/videos", {}, body={"videoId": video_id})
+        return [v for v in videos_from_similar(doc) if v.video_id != video_id][:max_results]
 
     def details(self, video_id: str) -> VideoInfo | None:
         return video_from_details(_first(self._get_any("/api/external/videos/details", {"videoId": video_id})))

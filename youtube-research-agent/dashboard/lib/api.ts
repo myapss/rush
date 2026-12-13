@@ -61,6 +61,8 @@ export interface AgentSettings {
   english_only: boolean;
   nexlev_discovery: boolean;
   daily_nexlev_searches: number;
+  daily_nexlev_similar: number;
+  suggestions_every_session: boolean;
   /** DeviceFarm phone for this campaign; null/"" = any free phone */
   phone_id: string | null;
 }

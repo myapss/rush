@@ -209,6 +209,11 @@ class AgentSettings(Base):
     english_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     nexlev_discovery: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     daily_nexlev_searches: Mapped[int] = mapped_column(Integer, default=20, server_default="20")
+    # Follow YouTube's suggestions on the phone every session (not only when the
+    # YouTube quota runs out), with whatever analyses and watch time are left.
+    suggestions_every_session: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # NexLev "similar videos" lookups a day, for videos Claude saved (10 NexLev quota each).
+    daily_nexlev_similar: Mapped[int] = mapped_column(Integer, default=5, server_default="5")
     # DeviceFarm phone for this campaign's runs; None = any free phone
     phone_id: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

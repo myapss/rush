@@ -540,6 +540,7 @@ const NUMBER_FIELDS: [NumKey, string][] = [
   ["ad_skip_after_seconds", "Wait before skipping an ad (seconds after Skip appears, 0-60)"],
   ["ads_watched_in_full_per_10", "Ads played to the end, out of every 10 (0-10)"],
   ["daily_nexlev_searches", "Daily NexLev searches (no YouTube quota)"],
+  ["daily_nexlev_similar", "Daily NexLev similar-video lookups for saved videos (10 NexLev quota each)"],
 ];
 
 export function SettingsPanel({
@@ -687,6 +688,16 @@ export function SettingsFields({
         />
         When the YouTube quota budget is used up, keep researching from YouTube&apos;s suggestions on the phone
         (no quota; uses phone minutes)
+      </label>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={form.suggestions_every_session}
+          disabled={!form.watch_enabled}
+          onChange={(e) => setForm({ ...form, suggestions_every_session: e.target.checked })}
+        />
+        Follow YouTube&apos;s suggestions on the phone at the end of every session, with the analyses and watch
+        time left (with NexLev, each pick is identified before the tap)
       </label>
       <label className="check">
         <input
