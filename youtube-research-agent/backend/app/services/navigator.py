@@ -326,6 +326,37 @@ def _open_description(device: DeviceController, elements: list[UiElement], resul
         return False
 
 
+# A description or transcript panel is still open over the watch page.
+PANEL_OPEN = r"^(transcript|description|show transcript|search transcript)$"
+
+
+def _panel_open(elements: list[UiElement]) -> bool:
+    return find(elements, PANEL_OPEN, clickable_only=False) is not None or bool(_transcript_rows(elements))
+
+
+def _close_panels(device: DeviceController, result: WatchResult, sleep, backs: int) -> None:
+    """Close what was opened with Back, but only while a panel is still open.
+    One Back too many leaves the watch page: a video opened by link then drops
+    to the home screen in a picture-in-picture window, and the frames taken
+    after that show the home screen. If that happened anyway, bring the app
+    back to the front."""
+    for i in range(backs):
+        try:
+            if i > 0 and not _panel_open(device.ui_elements()):
+                break
+            device.press_back()
+            sleep(1)
+        except DeviceError:
+            pass
+    if not on_watch_page(device):
+        result.notes.append("transcript: closing the panel left the video page; reopened the app")
+        try:
+            device.open_app(getattr(device, "youtube_package", None) or "com.google.android.youtube")
+            sleep(2)
+        except DeviceError as exc:
+            result.notes.append(f"transcript: could not reopen the app: {exc}")
+
+
 def read_transcript_panel(device: DeviceController, result: WatchResult, sleep, pages: int = 8) -> str | None:
     """Open the description -> "Show transcript" and read the transcript.
     The panel opens at the current playback position, so it is scrolled up
@@ -390,12 +421,7 @@ def read_transcript_panel(device: DeviceController, result: WatchResult, sleep, 
         result.notes.append(f"transcript: {exc}")
         return None
     finally:
-        for _ in range(backs):
-            try:
-                device.press_back()
-                sleep(1)
-            except DeviceError:
-                pass
+        _close_panels(device, result, sleep, backs)
 
 
 def watch_and_capture(

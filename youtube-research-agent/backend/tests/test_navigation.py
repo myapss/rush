@@ -612,3 +612,35 @@ def test_screenshot_tap_guard():
         guard.check_screenshot_tap(els, 600, 1130)  # a real like button
     with pytest.raises(EngagementBlocked):
         guard.check_tap(els, 480, 800)  # the normal tap still needs a tappable element
+
+
+def test_closing_the_transcript_stops_backing_once_the_panel_is_gone():
+    """One Back can close both panels; a second Back would leave the watch page
+    (and drop the video into a picture-in-picture window on the home screen)."""
+    from app.services.navigator import WatchResult, read_transcript_panel
+
+    dev = FakeDevice()
+    panel = transcript_panel(("1 second", "We're no strangers to love"), ("18 seconds", "A full commitment"),
+                             ("43 seconds", "I just wanna tell you"))
+    dev.screens = [WATCH_PAGE_UNLABELLED_TITLE, DESCRIPTION_PANEL, DESCRIPTION_PANEL,
+                   panel, panel, panel, WATCH_PAGE_UNLABELLED_TITLE]
+    res = WatchResult()
+    assert read_transcript_panel(dev, res, NOSLEEP)
+    assert dev.log.count("back") == 1
+    assert not any(e.startswith("open_app") for e in dev.log)
+
+
+def test_closing_the_transcript_reopens_the_app_if_it_left_the_watch_page():
+    from app.services.navigator import WatchResult, read_transcript_panel
+
+    home_screen = screen(node(text="Gallery", clickable=True, bounds=(300, 1500, 420, 1650)))
+    dev = FakeDevice()
+    panel = transcript_panel(("1 second", "We're no strangers to love"), ("18 seconds", "A full commitment"),
+                             ("43 seconds", "I just wanna tell you"))
+    dev.screens = [WATCH_PAGE_UNLABELLED_TITLE, DESCRIPTION_PANEL, DESCRIPTION_PANEL,
+                   panel, panel, panel, DESCRIPTION_PANEL, home_screen]
+    res = WatchResult()
+    read_transcript_panel(dev, res, NOSLEEP)
+    assert dev.log.count("back") == 2
+    assert "open_app com.google.android.youtube" in dev.log
+    assert any("left the video page" in n for n in res.notes)
